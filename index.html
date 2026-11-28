@@ -84,7 +84,7 @@
     const DB_TEMPLATE = { 
         cotizacionDolar: 1500, fechaUltimaCotizacion: '',
         activos: [], gastosFijos: [], gastosPuntuales: [], 
-        deudas: [], deudasCobrar: [], 
+        deudas: [], deudasPagadas: [], deudasCobrar: [], 
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
         historiaConceptos: [], historiaStock: [], historiaGremios: ['iConnecture'], 
         historiaMetodosPago: ['Efectivo', 'Transferencia'], historiaProveedores: ['Proveedor Principal'],
@@ -213,6 +213,7 @@
       const [cobroDeudaActivo, setCobroDeudaActivo] = useState({ idDeuda: null, destinoTipo: 'billetera', walletId: '', deudaProveedorId: '', imputacion: 'proporcional', montoCobro: '', monedaCobro: 'ARS' }); 
       const [desgloseCobrarId, setDesgloseCobrarId] = useState(null); 
       const [desgloseDeudaId, setDesgloseDeudaId] = useState(null); 
+      const [mostrarDeudasPagadas, setMostrarDeudasPagadas] = useState(false);
       
       const [editandoActivo, setEditandoActivo] = useState(null);
       const [liquidandoActivo, setLiquidandoActivo] = useState(null);
@@ -256,6 +257,7 @@
         gastosFijos: Array.isArray(payload.gastosFijos) ? payload.gastosFijos.filter(Boolean) : [],
         gastosPuntuales: Array.isArray(payload.gastosPuntuales) ? payload.gastosPuntuales.filter(Boolean) : [],
         deudas: Array.isArray(payload.deudas) ? payload.deudas.filter(Boolean) : [],
+        deudasPagadas: Array.isArray(payload.deudasPagadas) ? payload.deudasPagadas.filter(Boolean) : [],
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
         stock: Array.isArray(payload.stock) ? payload.stock.filter(Boolean).map(s => {
             if (s.moneda === 'ARS') {
@@ -513,6 +515,7 @@
               gastosFijos: Array.isArray(d.gastosFijos) ? d.gastosFijos.filter(Boolean) : [],
               gastosPuntuales: Array.isArray(d.gastosPuntuales) ? d.gastosPuntuales.filter(Boolean) : [],
               deudas: Array.isArray(d.deudas) ? d.deudas.filter(Boolean) : [],
+              deudasPagadas: Array.isArray(d.deudasPagadas) ? d.deudasPagadas.filter(Boolean) : [],
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
               stock: Array.isArray(d.stock) ? d.stock.filter(Boolean) : [],
               ventas: Array.isArray(d.ventas) ? d.ventas.filter(Boolean) : [],
@@ -894,31 +897,60 @@
         if (pagoDeudaActivo.monedaAbono === 'ARS' && itemDeuda.moneda === 'USD') abonoConvertido = abonoFisico / db.cotizacionDolar;
         if (pagoDeudaActivo.monedaAbono === 'USD' && itemDeuda.moneda === 'ARS') abonoConvertido = abonoFisico * db.cotizacionDolar;
 
-        if (redondear(abonoConvertido) > parseFloat(itemDeuda.monto) + 0.05) return alert(`Intento de sobrepago.`);
+        if (redondear(abonoConvertido) > parseFloat(itemDeuda.monto) + 0.5) return alert(`Intento de sobrepago.`);
         const op = procesarDescuentoSeguro(pagoDeudaActivo.walletId, abonoFisico, pagoDeudaActivo.monedaAbono, db.activos);
-        if (!op.success) return alert(op.msg); 
+        if (!op.success) return alert(op.msg);
 
-        const wUsada = op.activosActualizados.find(w => w.id === parseInt(pagoDeudaActivo.walletId))?.nombre;
+        const tsNow = Date.now();
+        const fechaHoy = new Date().toLocaleDateString('es-AR');
+        const wUsada = op.activosActualizados.find(w => w.id === parseInt(pagoDeudaActivo.walletId))?.nombre || 'Billetera';
         const nvoMonto = parseFloat(itemDeuda.monto) - abonoConvertido;
-        const movAbono = { id: Date.now(), fecha: new Date().toLocaleDateString(), motivo: `Abono desde ${wUsada} (${abonoFisico} ${pagoDeudaActivo.monedaAbono})`, monto: abonoConvertido, moneda: itemDeuda.moneda, tipo: 'abono' };
+        const movAbono = {
+          id: tsNow,
+          fechaTimestamp: tsNow,
+          fecha: fechaHoy,
+          motivo: `Abono desde ${wUsada} (${abonoFisico} ${pagoDeudaActivo.monedaAbono})`,
+          monto: abonoConvertido,
+          moneda: itemDeuda.moneda,
+          montoOriginal: abonoFisico,
+          monedaOriginal: pagoDeudaActivo.monedaAbono,
+          montoUSD: aUSDBase(abonoFisico, pagoDeudaActivo.monedaAbono, db.cotizacionDolar),
+          walletNombre: wUsada,
+          tipo: 'abono'
+        };
 
+        const movsBase = Array.isArray(itemDeuda.movimientos) && itemDeuda.movimientos.length > 0
+          ? itemDeuda.movimientos
+          : [{ id: itemDeuda.id, fecha: itemDeuda.fecha || fechaHoy, motivo: itemDeuda.motivo || 'Saldo inicial', monto: parseFloat(itemDeuda.monto), moneda: itemDeuda.moneda, tipo: 'cargo' }];
+        const movsActualizados = [movAbono, ...movsBase];
+
+        const umbralCierre = itemDeuda.moneda === 'ARS' ? 10 : 0.05;
         let deudasAc = [];
-        if (nvoMonto <= 0.05) {
+        let deudasPagadasAc = [...(db.deudasPagadas || [])];
+
+        if (nvoMonto <= umbralCierre) {
           deudasAc = (db.deudas || []).filter(d => d.id !== itemDeuda.id);
-        } else {
-          deudasAc = (db.deudas || []).map(d => {
-            if (d.id === itemDeuda.id) {
-              const movsBase = Array.isArray(d.movimientos) && d.movimientos.length > 0
-                ? d.movimientos
-                : [{ id: d.id, fecha: d.fecha || new Date().toLocaleDateString(), motivo: d.motivo || 'Saldo inicial', monto: parseFloat(d.monto), moneda: d.moneda, tipo: 'cargo' }];
-              return { ...d, monto: nvoMonto.toFixed(4), movimientos: [movAbono, ...movsBase] };
-            }
-            return d;
+          const totalSaldado = movsActualizados
+            .filter(m => m.tipo === 'abono')
+            .reduce((acc, m) => acc + (parseFloat(m.monto) || 0), 0);
+          deudasPagadasAc.unshift({
+            ...itemDeuda,
+            monto: 0,
+            totalPagado: itemDeuda.moneda === 'ARS' ? Math.round(totalSaldado) : redondear(totalSaldado),
+            fechaCancelacion: fechaHoy,
+            fechaCancelacionTs: tsNow,
+            movimientos: movsActualizados
           });
+        } else {
+          deudasAc = (db.deudas || []).map(d => d.id === itemDeuda.id ? {
+            ...d,
+            monto: itemDeuda.moneda === 'ARS' ? Math.round(nvoMonto) : nvoMonto.toFixed(4),
+            movimientos: movsActualizados
+          } : d);
         }
 
-        const log = generarLog('Abonó a Deuda', `Pagó ${abonoFisico} ${pagoDeudaActivo.monedaAbono} a "${itemDeuda.acreedor}" desde ${wUsada}. Restan ${nvoMonto.toFixed(2)} ${itemDeuda.moneda}.`);
-        guardarEnNube({ ...db, activos: op.activosActualizados, deudas: deudasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        const log = generarLog('Abonó a Deuda', `Pagó ${abonoFisico} ${pagoDeudaActivo.monedaAbono} a "${itemDeuda.acreedor}" desde ${wUsada}. Restan ${Math.max(0, nvoMonto).toFixed(2)} ${itemDeuda.moneda}.`);
+        guardarEnNube({ ...db, activos: op.activosActualizados, deudas: deudasAc, deudasPagadas: deudasPagadasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
         setPagoDeudaActivo({ idDeuda: null, walletId: '', montoAbono: '', monedaAbono: 'ARS' });
       };
 
@@ -1088,6 +1120,7 @@
 
         let activosAc = [...(db.activos || [])];
         let deudasPagarAc = [...(db.deudas || [])];
+        let deudasPagadasAc = [...(db.deudasPagadas || [])];
         let tituloDestino = '';
         let textoLogDestino = '';
         const imp = cobroDeudaActivo.imputacion || 'proporcional';
@@ -1104,14 +1137,42 @@
           if (cobroDeudaActivo.monedaCobro === 'ARS' && deudaProv.moneda === 'USD') abonoEnMonProv = cobroFisico / db.cotizacionDolar;
           if (cobroDeudaActivo.monedaCobro === 'USD' && deudaProv.moneda === 'ARS') abonoEnMonProv = cobroFisico * db.cotizacionDolar;
           const nvoSaldoProv = parseFloat(deudaProv.monto) - abonoEnMonProv;
-          const movProv = { id: Date.now() + 5, fecha: new Date().toLocaleDateString(), motivo: `Transferido directo por "${itemDeuda.deudor}" (${cobroFisico}${cobroDeudaActivo.monedaCobro})`, monto: abonoEnMonProv, moneda: deudaProv.moneda, tipo: 'abono' };
+          const tsProv = Date.now() + 5;
+          const fechaProv = new Date().toLocaleDateString('es-AR');
+          const movProv = {
+            id: tsProv,
+            fechaTimestamp: tsProv,
+            fecha: fechaProv,
+            motivo: `Transferido directo por "${itemDeuda.deudor}" (${cobroFisico} ${cobroDeudaActivo.monedaCobro})`,
+            monto: abonoEnMonProv,
+            moneda: deudaProv.moneda,
+            montoOriginal: cobroFisico,
+            monedaOriginal: cobroDeudaActivo.monedaCobro,
+            montoUSD: aUSDBase(cobroFisico, cobroDeudaActivo.monedaCobro, db.cotizacionDolar),
+            viaDirecta: true,
+            tipo: 'abono'
+          };
+          const movsBaseProv = Array.isArray(deudaProv.movimientos) && deudaProv.movimientos.length > 0
+            ? deudaProv.movimientos
+            : [{ id: deudaProv.id, fecha: deudaProv.fecha || fechaProv, motivo: deudaProv.motivo || 'Saldo inicial', monto: parseFloat(deudaProv.monto), moneda: deudaProv.moneda, tipo: 'cargo' }];
+          const movsProvAc = [movProv, ...movsBaseProv];
+
           if (nvoSaldoProv <= (deudaProv.moneda === 'ARS' ? 10 : 0.05)) {
             deudasPagarAc = deudasPagarAc.filter(d => d.id !== deudaProv.id);
+            const totSaldProv = movsProvAc.filter(m => m.tipo === 'abono').reduce((acc, m) => acc + (parseFloat(m.monto) || 0), 0);
+            deudasPagadasAc.unshift({
+              ...deudaProv,
+              monto: 0,
+              totalPagado: deudaProv.moneda === 'ARS' ? Math.round(totSaldProv) : redondear(totSaldProv),
+              fechaCancelacion: fechaProv,
+              fechaCancelacionTs: tsProv,
+              movimientos: movsProvAc
+            });
           } else {
             deudasPagarAc = deudasPagarAc.map(d => d.id === deudaProv.id ? {
               ...d,
               monto: deudaProv.moneda === 'ARS' ? Math.round(nvoSaldoProv) : nvoSaldoProv.toFixed(4),
-              movimientos: [movProv, ...(d.movimientos || [])]
+              movimientos: movsProvAc
             } : d);
           }
           tituloDestino = `Enviado directo a Proveedor: ${deudaProv.acreedor}${etqImp}`;
@@ -1146,7 +1207,7 @@
         }
 
         const log = generarLog('Registró Cobro', `Liquidó ${cobroFisico} ${cobroDeudaActivo.monedaCobro}${etqImp} de "${itemDeuda.deudor}". ${textoLogDestino}.`);
-        guardarEnNube({ ...db, activos: activosAc, deudas: deudasPagarAc, deudasCobrar: deudasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        guardarEnNube({ ...db, activos: activosAc, deudas: deudasPagarAc, deudasPagadas: deudasPagadasAc, deudasCobrar: deudasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
         setCobroDeudaActivo({ idDeuda: null, destinoTipo: 'billetera', walletId: '', deudaProveedorId: '', imputacion: 'proporcional', montoCobro: '', monedaCobro: 'ARS' });
       };
 
@@ -3277,6 +3338,86 @@
       const [tabStats, setTabStats] = useState('balance');
       const [periodoBalance, setPeriodoBalance] = useState('mes_actual');
 
+      const obtenerPagosDeudasEnRango = (desdeTs = 0, hastaTs = Infinity) => {
+          const coti = parseFloat(db.cotizacionDolar) || 1500;
+          const items = [];
+          const tsRegistrados = [];
+
+          const obtenerTsMov = (m) => {
+              if (m.fechaTimestamp) return m.fechaTimestamp;
+              if (typeof m.id === 'number' && m.id > 1000000000000) return m.id;
+              if (m.fecha) {
+                  const p = String(m.fecha).split('/').map(Number);
+                  if (p.length === 3) {
+                      const anio = p[2] < 100 ? 2000 + p[2] : p[2];
+                      return new Date(anio, p[1] - 1, p[0]).getTime();
+                  }
+              }
+              return 0;
+          };
+
+          const procesarFuente = (lista, esCancelada) => {
+              (lista || []).forEach(d => {
+                  (d.movimientos || []).forEach(m => {
+                      if (m.tipo !== 'abono') return;
+                      const ts = obtenerTsMov(m);
+                      tsRegistrados.push(ts);
+                      if (ts >= desdeTs && ts <= hastaTs) {
+                          const valUSD = m.montoUSD !== undefined
+                              ? parseFloat(m.montoUSD)
+                              : aUSDBase(m.monto, m.moneda || d.moneda || 'USD', coti);
+                          items.push({
+                              id: m.id || `${d.id}_${ts}`,
+                              ts,
+                              fecha: m.fecha || new Date(ts).toLocaleDateString('es-AR'),
+                              acreedor: d.acreedor,
+                              detalle: m.motivo || 'Pago a deuda',
+                              montoUSD: valUSD,
+                              viaDirecta: !!m.viaDirecta,
+                              esCancelada
+                          });
+                      }
+                  });
+              });
+          };
+
+          procesarFuente(db.deudas, false);
+          procesarFuente(db.deudasPagadas, true);
+
+          // Recupera automáticamente pagos a deudas hechos ANTES de este nivel desde los Logs (sin duplicar)
+          (db.actividad || []).forEach(l => {
+              if (l.accion !== 'Abonó a Deuda') return;
+              const tsLog = new Date(l.fecha).getTime();
+              if (isNaN(tsLog)) return;
+              const yaContado = tsRegistrados.some(tsM => Math.abs(tsM - tsLog) < 15000);
+              if (yaContado) return;
+              if (tsLog < desdeTs || tsLog > hastaTs) return;
+
+              const match = (l.detalle || '').match(/Pagó\s+([\d.]+)\s+(USD|ARS)\s+a\s+"([^"]+)"\s+desde\s+([^.]+)\./i);
+              if (match) {
+                  const val = parseFloat(match[1]) || 0;
+                  const mon = match[2].toUpperCase();
+                  const acreedor = match[3];
+                  const origen = match[4].trim();
+                  if (val > 0) {
+                      items.push({
+                          id: `log_${l.id}`,
+                          ts: tsLog,
+                          fecha: new Date(tsLog).toLocaleDateString('es-AR'),
+                          acreedor,
+                          detalle: `Abono desde ${origen} (${val} ${mon})`,
+                          montoUSD: aUSDBase(val, mon, coti),
+                          viaDirecta: false,
+                          esRecuperadoLog: true
+                      });
+                  }
+              }
+          });
+
+          items.sort((a, b) => b.ts - a.ts);
+          const totalUSD = items.reduce((acc, it) => acc + it.montoUSD, 0);
+          return { totalUSD, items };
+      };
       const balanceFinanciero = useMemo(() => {
           const ahora = new Date();
           let desdeTs = 0;
@@ -3370,6 +3511,10 @@
           const totalGastosUSD = gastosSueltosUSD + gastosFijosMesUSD;
           const resultadoNetoUSD = totalIngresosLimpiosUSD - totalGastosUSD;
           const margenAhorro = totalIngresosLimpiosUSD > 0 ? (resultadoNetoUSD / totalIngresosLimpiosUSD) * 100 : 0;
+          const pagosDeudasInfo = obtenerPagosDeudasEnRango(desdeTs, hastaTs);
+          const pagosDeudasUSD = pagosDeudasInfo.totalUSD;
+          const detallePagosDeudas = pagosDeudasInfo.items;
+          const liquidezLibreUSD = resultadoNetoUSD - pagosDeudasUSD;
 
           // 4. Cobertura de Gastos Fijos en Tiempo Real
           const porcCoberturaFijos = gastosFijosMesUSD > 0 ? Math.min(100, (totalIngresosLimpiosUSD / gastosFijosMesUSD) * 100) : 100;
@@ -3418,9 +3563,12 @@
               mesesBlindaje,
               metaBlindaje60USD,
               porcBlindaje60,
-              desgloseMetodos
+              desgloseMetodos,
+              pagosDeudasUSD,
+              detallePagosDeudas,
+              liquidezLibreUSD
           };
-      }, [db.ventas, db.reparacionesFin, db.gastosPuntuales, db.gastosFijos, db.activos, db.stock, db.deudasCobrar, db.deudas, db.cotizacionDolar, periodoBalance]);
+      }, [db.ventas, db.reparacionesFin, db.gastosPuntuales, db.gastosFijos, db.activos, db.stock, db.deudasCobrar, db.deudas, db.deudasPagadas, db.actividad, db.cotizacionDolar, periodoBalance]);
 
       // CÁLCULOS GLOBALES
       const tBillUSD = (db.activos || []).filter(a => a.tipo === 'billetera' || !a.tipo).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
@@ -5545,10 +5693,22 @@
               {/* VISTA 6: DEUDAS A OTROS */}
               {vista === 'deudas' && (
                 <div className="max-w-4xl mx-auto space-y-5 fade-in">
-                  <div className="bg-gradient-to-br from-rose-900/40 to-slate-900 border border-rose-500/30 rounded-2xl p-4 sm:p-5 shadow-lg text-center">
-                    <p className="text-xs font-bold text-rose-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-handshake mr-1.5"></i>Total Deudas a Otros</p>
-                    <h2 className="text-2xl sm:text-3xl font-black text-white">{formatDinero(convertirParaMostrar(tDeudPenUSD, 'USD'))}</h2>
-                  </div>
+                  {(() => {
+                    const pagosMes = obtenerPagosDeudasEnRango(startOfMonth, Infinity);
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="bg-gradient-to-br from-rose-900/40 to-slate-900 border border-rose-500/30 rounded-2xl p-4 sm:p-5 shadow-lg text-center">
+                          <p className="text-xs font-bold text-rose-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-handshake mr-1.5"></i>Total Deudas Pendientes</p>
+                          <h2 className="text-2xl sm:text-3xl font-black text-white">{formatDinero(convertirParaMostrar(tDeudPenUSD, 'USD'))}</h2>
+                        </div>
+                        <div className="bg-gradient-to-br from-emerald-900/30 to-slate-900 border border-emerald-500/30 rounded-2xl p-4 sm:p-5 shadow-lg text-center">
+                          <p className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-circle-check mr-1.5"></i>Pagado a Deudas (Este Mes)</p>
+                          <h2 className="text-2xl sm:text-3xl font-black text-emerald-400">{formatDinero(convertirParaMostrar(pagosMes.totalUSD, 'USD'))}</h2>
+                          <p className="text-[10px] text-slate-400 mt-0.5">{pagosMes.items.length} {pagosMes.items.length === 1 ? 'pago registrado' : 'pagos registrados'} este mes</p>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
                     <div className="border-b border-slate-800 pb-2.5">
                       <h3 className="text-sm font-bold text-white">Cargar Nueva Deuda / Pedir Prestado</h3>
@@ -5634,6 +5794,105 @@
                       ))}
                     </div>
                   </div>
+                {/* HISTORIAL DE DEUDAS CANCELADAS Y PAGOS REALIZADOS */}
+                  {(() => {
+                    const archivadas = db.deudasPagadas || [];
+                    const pagosTodos = obtenerPagosDeudasEnRango(0, Infinity).items;
+                    const recuperadosLogs = pagosTodos.filter(p => p.esRecuperadoLog);
+                    const cantTotal = archivadas.length + recuperadosLogs.length;
+
+                    return (
+                      <div className="bg-slate-900 border border-emerald-500/30 rounded-2xl p-4 sm:p-5 shadow-lg space-y-3">
+                        <button type="button" onClick={() => setMostrarDeudasPagadas(!mostrarDeudasPagadas)} className="w-full flex justify-between items-center gap-2 text-left">
+                          <div>
+                            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                              <i className="fa-solid fa-clock-rotate-left text-emerald-400"></i> Historial de Deudas Canceladas y Pagos ({cantTotal})
+                            </h3>
+                            <p className="text-[11px] text-slate-400">Todas las deudas que ya saldaste quedan guardadas acá para control.</p>
+                          </div>
+                          <span className="bg-slate-950 border border-slate-700 text-emerald-400 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0">
+                            <i className={`fa-solid ${mostrarDeudasPagadas ? 'fa-chevron-up' : 'fa-chevron-down'} mr-1.5`}></i>
+                            {mostrarDeudasPagadas ? 'Ocultar' : 'Ver historial'}
+                          </span>
+                        </button>
+
+                        {mostrarDeudasPagadas && (
+                          <div className="space-y-2.5 pt-2 border-t border-slate-800 fade-in">
+                            {cantTotal === 0 ? (
+                              <p className="text-center text-slate-500 py-4 text-xs font-bold border border-dashed border-slate-800 rounded-xl">Todavía no hay deudas canceladas registradas.</p>
+                            ) : (
+                              <>
+                                {archivadas.map(item => (
+                                  <div key={item.id} className="bg-slate-950 border border-emerald-500/30 rounded-xl p-3.5 space-y-2">
+                                    <div className="flex justify-between items-start gap-2">
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <p className="font-black text-white text-sm">{item.acreedor}</p>
+                                          <span className="bg-emerald-950 border border-emerald-500/50 text-emerald-300 px-2 py-0.5 rounded text-[9px] font-black uppercase">
+                                            <i className="fa-solid fa-check mr-1"></i>SALDADA ({item.fechaCancelacion || '-'})
+                                          </span>
+                                        </div>
+                                        <p className="text-xs text-slate-400 italic mt-0.5">"{item.motivo}"</p>
+                                      </div>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <span className="font-mono font-black text-emerald-400 text-sm">
+                                          {formatDinero(convertirParaMostrar(item.totalPagado || 0, item.moneda || 'USD', monedaVisual), monedaVisual)}
+                                        </span>
+                                        <button type="button" onClick={() => setDesgloseDeudaId(desgloseDeudaId === `pag_${item.id}` ? null : `pag_${item.id}`)} className="bg-slate-900 hover:bg-slate-800 text-emerald-400 border border-emerald-500/30 px-2 py-1 rounded-lg text-[10px] font-bold">
+                                          <i className={`fa-solid ${desgloseDeudaId === `pag_${item.id}` ? 'fa-chevron-up' : 'fa-list-ul'}`}></i>
+                                        </button>
+                                        <button type="button" onClick={() => {
+                                          if (!window.confirm(`¿Eliminar "${item.acreedor}" del historial de deudas canceladas?`)) return;
+                                          guardarEnNube({ ...db, deudasPagadas: (db.deudasPagadas || []).filter(x => x.id !== item.id) });
+                                        }} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-6 h-6 rounded-lg text-[10px]" title="Quitar del historial">
+                                          <i className="fa-solid fa-trash"></i>
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {desgloseDeudaId === `pag_${item.id}` && (
+                                      <div className="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 space-y-1.5 fade-in">
+                                        {(item.movimientos || []).map((m, idxM) => (
+                                          <div key={m.id || idxM} className="bg-slate-950 border border-slate-800/80 rounded-lg p-2 flex justify-between items-center gap-2 text-xs">
+                                            <div className="min-w-0">
+                                              <p className="font-bold text-slate-200 truncate">{m.motivo}</p>
+                                              <p className="text-[10px] text-slate-500 font-mono">{m.fecha}</p>
+                                            </div>
+                                            <span className={`font-mono font-black shrink-0 ${m.tipo === 'abono' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                              {m.tipo === 'abono' ? '-' : '+'}{formatDinero(convertirParaMostrar(m.monto, m.moneda || item.moneda, monedaVisual), monedaVisual)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+
+                                {recuperadosLogs.length > 0 && (
+                                  <div className="pt-2 space-y-1.5">
+                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1">
+                                      Pagos anteriores recuperados de Auditoría ({recuperadosLogs.length}):
+                                    </p>
+                                    {recuperadosLogs.map(p => (
+                                      <div key={p.id} className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex justify-between items-center gap-2 text-xs">
+                                        <div className="min-w-0">
+                                          <p className="font-bold text-white truncate">{p.acreedor} <span className="text-[10px] text-slate-500 font-mono ml-1">({p.fecha})</span></p>
+                                          <p className="text-[11px] text-slate-400 truncate">{p.detalle}</p>
+                                        </div>
+                                        <span className="font-mono font-black text-emerald-400 shrink-0">
+                                          {formatDinero(convertirParaMostrar(p.montoUSD, 'USD', monedaVisual), monedaVisual)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -6514,6 +6773,68 @@
                         </div>
                       </div>
 
+                      {/* PUENTE A CAJA REAL: DESTINO DE TU BALANCE (DEUDAS PAGADAS) */}
+                      <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
+                        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <div>
+                            <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
+                              <i className="fa-solid fa-money-bill-transfer text-indigo-400"></i> Puente a tu Billetera (Flujo de Caja Real)
+                            </h4>
+                            <p className="text-[11px] text-slate-400">Pagar deudas no es un gasto (sube tu patrimonio), pero sí saca efectivo de tus billeteras.</p>
+                          </div>
+                          <span className="bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-lg text-[10px] font-mono">
+                            {balanceFinanciero.detallePagosDeudas.length} {balanceFinanciero.detallePagosDeudas.length === 1 ? 'pago a deuda' : 'pagos a deudas'} en el período
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex justify-between items-center">
+                            <div>
+                              <span className="text-[9px] font-bold text-slate-400 uppercase block">1. Balance Neto Generado</span>
+                              <span className="text-[10px] text-slate-500">Crecimiento patrimonial</span>
+                            </div>
+                            <span className={`font-mono font-black text-sm ${balanceFinanciero.resultadoNetoUSD >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {balanceFinanciero.resultadoNetoUSD >= 0 ? '+' : '-'}{formatDinero(Math.abs(convertirParaMostrar(balanceFinanciero.resultadoNetoUSD, 'USD')))}
+                            </span>
+                          </div>
+
+                          <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-3 flex justify-between items-center">
+                            <div>
+                              <span className="text-[9px] font-bold text-amber-400 uppercase block">2. Destinado a Deudas</span>
+                              <span className="text-[10px] text-slate-400">Pasivos cancelados</span>
+                            </div>
+                            <span className="font-mono font-black text-amber-400 text-sm">
+                              -{formatDinero(convertirParaMostrar(balanceFinanciero.pagosDeudasUSD, 'USD'))}
+                            </span>
+                          </div>
+
+                          <div className={`rounded-xl p-3 border flex justify-between items-center ${balanceFinanciero.liquidezLibreUSD >= 0 ? 'bg-indigo-950/30 border-indigo-500/50' : 'bg-rose-950/30 border-rose-500/50'}`}>
+                            <div>
+                              <span className="text-[9px] font-black text-indigo-300 uppercase block">3. Liquidez Libre del Mes</span>
+                              <span className="text-[10px] text-slate-400">Flujo restante p/ caja</span>
+                            </div>
+                            <span className={`font-mono font-black text-sm ${balanceFinanciero.liquidezLibreUSD >= 0 ? 'text-white' : 'text-rose-400'}`}>
+                              {balanceFinanciero.liquidezLibreUSD >= 0 ? '+' : '-'}{formatDinero(Math.abs(convertirParaMostrar(balanceFinanciero.liquidezLibreUSD, 'USD')))}
+                            </span>
+                          </div>
+                        </div>
+
+                        {balanceFinanciero.detallePagosDeudas.length > 0 && (
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                            {balanceFinanciero.detallePagosDeudas.map(p => (
+                              <div key={p.id} className="flex justify-between items-center gap-2 text-[11px] bg-slate-900/70 px-2.5 py-1.5 rounded-lg">
+                                <div className="min-w-0">
+                                  <span className="font-bold text-white">{p.acreedor}</span>
+                                  <span className="text-slate-500 font-mono text-[10px] ml-1.5">({p.fecha})</span>
+                                  <span className="text-slate-400 ml-1.5 truncate hidden sm:inline">• {p.detalle}</span>
+                                </div>
+                                <span className="font-mono font-bold text-amber-400 shrink-0">-{formatDinero(convertirParaMostrar(p.montoUSD, 'USD'))}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      
                       {/* BARRA DE COBERTURA DE GASTOS FIJOS EN TIEMPO REAL + TERMÓMETRO 60 A 1 */}
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                         {/* BARRA DE COBERTURA DE GASTOS FIJOS */}
