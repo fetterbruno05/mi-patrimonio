@@ -85,6 +85,7 @@
         cotizacionDolar: 1500, fechaUltimaCotizacion: '',
         activos: [], gastosFijos: [], gastosPuntuales: [], 
         deudas: [], deudasPagadas: [], deudasCobrar: [], 
+        historialPatrimonio: [],
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
         historiaConceptos: [], historiaStock: [], historiaGremios: ['iConnecture'], 
         historiaMetodosPago: ['Efectivo', 'Transferencia'], historiaProveedores: ['Proveedor Principal'],
@@ -131,11 +132,19 @@
       const [revisionTnaCola, setRevisionTnaCola] = useState([]);
       const [revisionTnaForm, setRevisionTnaForm] = useState({ cambio: false, nuevaTna: '', saldoReal: '' });
       const [nuevaTransferencia, setNuevaTransferencia] = useState({ origenId: '', destinoId: '', monto: '', moneda: 'ARS' });
-      const [nuevoGastoPuntual, setNuevoGastoPuntual] = useState({ concepto: '', detalle: '', monto: '', moneda: 'ARS', walletId: '' });
+      const [nuevoGastoPuntual, setNuevoGastoPuntual] = useState({ concepto: '', detalle: '', ambito: 'personal', monto: '', moneda: 'ARS', walletId: '' });
       const [categoriaGastoAbierta, setCategoriaGastoAbierta] = useState(null);
       const [filtroGraficoGastos, setFiltroGraficoGastos] = useState('todos');
+      const [filtroMesGastos, setFiltroMesGastos] = useState(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      });
+      const [filtroAmbitoGastos, setFiltroAmbitoGastos] = useState('todos');
       const [mostrarInputConceptoLibre, setMostrarInputConceptoLibre] = useState(false);
-      const [nuevoGastoFijo, setNuevoGastoFijo] = useState({ concepto: '', monto: '', moneda: 'ARS', tipo: 'fijo', cuotasTotales: '3', diaVencimiento: '1' });
+      const [nuevoGastoFijo, setNuevoGastoFijo] = useState({ concepto: '', ambito: 'personal', monto: '', moneda: 'ARS', tipo: 'fijo', cuotasTotales: '3', diaVencimiento: '1' });
+      const [proyeccionConfig, setProyeccionConfig] = useState({ meses: '12', modoAhorro: 'real', ahorroManualUSD: '600' });
+      const [mostrarCargaHistPat, setMostrarCargaHistPat] = useState(false);
+      const [nuevoPuntoPat, setNuevoPuntoPat] = useState({ mes: '', patrimonioUSD: '' });
       const [nuevaDeuda, setNuevaDeuda] = useState({ acreedor: '', motivo: '', monto: '', moneda: 'USD' });
       const [nuevaDeudaCobrar, setNuevaDeudaCobrar] = useState({ deudor: '', motivo: '', monto: '', moneda: 'USD', walletId: '' }); 
       
@@ -274,6 +283,7 @@
         gastosPuntuales: Array.isArray(payload.gastosPuntuales) ? payload.gastosPuntuales.filter(Boolean) : [],
         deudas: Array.isArray(payload.deudas) ? payload.deudas.filter(Boolean) : [],
         deudasPagadas: Array.isArray(payload.deudasPagadas) ? payload.deudasPagadas.filter(Boolean) : [],
+        historialPatrimonio: Array.isArray(payload.historialPatrimonio) ? payload.historialPatrimonio.filter(Boolean) : [],
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
         stock: Array.isArray(payload.stock) ? payload.stock.filter(Boolean).map(s => {
             if (s.moneda === 'ARS') {
@@ -449,7 +459,25 @@
           }
 
           const nuevoTs = Date.now();
-          const estadoFinal = { ...nuevoEstadoDb, ultimaModificacionTs: nuevoTs };
+          const cotiSnap = parseFloat(nuevoEstadoDb.cotizacionDolar) || 1500;
+          const aUsdSnap = (m, mon) => mon === 'USD' ? (parseFloat(m) || 0) : ((parseFloat(m) || 0) / cotiSnap);
+          const patActSnap = (nuevoEstadoDb.activos || []).reduce((acc, a) => acc + aUsdSnap(a.monto, a.moneda), 0);
+          const patStkSnap = (nuevoEstadoDb.stock || []).reduce((acc, s) => acc + (aUsdSnap(s.monto, s.moneda) * (parseInt(s.cantidad) || 0)), 0);
+          const patCobSnap = (nuevoEstadoDb.deudasCobrar || []).reduce((acc, d) => acc + aUsdSnap(d.monto, d.moneda || 'USD'), 0);
+          const patTallSnap = (nuevoEstadoDb.reparacionesFin || []).reduce((acc, r) => r.estadoCobro === 'pendiente' ? acc + (parseFloat(r.montoAdeudadoRestante) || 0) : acc, 0);
+          const patDeudSnap = (nuevoEstadoDb.deudas || []).reduce((acc, d) => acc + aUsdSnap(d.monto, d.moneda), 0);
+          const patNetoSnapUSD = Math.round(((patActSnap + patStkSnap + patCobSnap + patTallSnap - patDeudSnap) + Number.EPSILON) * 100) / 100;
+
+          const dSnap = new Date();
+          const mesSnapKey = `${dSnap.getFullYear()}-${String(dSnap.getMonth() + 1).padStart(2, '0')}`;
+          const histPrev = Array.isArray(nuevoEstadoDb.historialPatrimonio) ? [...nuevoEstadoDb.historialPatrimonio] : [];
+          const idxSnap = histPrev.findIndex(h => h.mes === mesSnapKey);
+          const puntoMesActual = { mes: mesSnapKey, patrimonioUSD: patNetoSnapUSD, cotizacion: cotiSnap, actualizadoTs: nuevoTs };
+          if (idxSnap !== -1) histPrev[idxSnap] = puntoMesActual;
+          else histPrev.push(puntoMesActual);
+          histPrev.sort((a, b) => a.mes.localeCompare(b.mes));
+
+          const estadoFinal = { ...nuevoEstadoDb, historialPatrimonio: histPrev, ultimaModificacionTs: nuevoTs };
           const { error } = await supaClient.from('iconnecture_data').update({ payload: estadoFinal }).eq('id', 1);
 
           if (error) {
@@ -532,6 +560,7 @@
               gastosPuntuales: Array.isArray(d.gastosPuntuales) ? d.gastosPuntuales.filter(Boolean) : [],
               deudas: Array.isArray(d.deudas) ? d.deudas.filter(Boolean) : [],
               deudasPagadas: Array.isArray(d.deudasPagadas) ? d.deudasPagadas.filter(Boolean) : [],
+              historialPatrimonio: Array.isArray(d.historialPatrimonio) ? d.historialPatrimonio.filter(Boolean) : [],
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
               stock: Array.isArray(d.stock) ? d.stock.filter(Boolean) : [],
               ventas: Array.isArray(d.ventas) ? d.ventas.filter(Boolean) : [],
@@ -766,15 +795,31 @@
         e.preventDefault();
         if (!nuevoGastoPuntual.walletId || !nuevoGastoPuntual.concepto) return alert('Completá los datos.');
         const op = procesarDescuentoSeguro(nuevoGastoPuntual.walletId, nuevoGastoPuntual.monto, nuevoGastoPuntual.moneda, db.activos);
-        if (!op.success) return alert(op.msg); 
+        if (!op.success) return alert(op.msg);
         const walletUsada = db.activos.find(w => w.id === parseInt(nuevoGastoPuntual.walletId));
         const conceptoTrim = nuevoGastoPuntual.concepto.trim();
         const detalleTrim = (nuevoGastoPuntual.detalle || '').trim();
-        const item = { id: Date.now(), concepto: conceptoTrim, detalle: detalleTrim, monto: parseFloat(nuevoGastoPuntual.monto) || 0, moneda: nuevoGastoPuntual.moneda, fecha: new Date().toLocaleDateString(), pagadoCon: walletUsada?.nombre || 'Desconocido', walletIdOriginal: walletUsada?.id };
+        const ambitoVal = nuevoGastoPuntual.ambito || 'personal';
+        const dHoy = new Date();
+        const mesActualStr = `${dHoy.getFullYear()}-${String(dHoy.getMonth() + 1).padStart(2, '0')}`;
+        const item = {
+          id: Date.now(),
+          fechaTimestamp: Date.now(),
+          mesKey: mesActualStr,
+          concepto: conceptoTrim,
+          detalle: detalleTrim,
+          ambito: ambitoVal,
+          monto: parseFloat(nuevoGastoPuntual.monto) || 0,
+          moneda: nuevoGastoPuntual.moneda,
+          fecha: dHoy.toLocaleDateString('es-AR'),
+          pagadoCon: walletUsada?.nombre || 'Desconocido',
+          walletIdOriginal: walletUsada?.id
+        };
         const nuevasCats = [...new Set([conceptoTrim, ...(db.historiaConceptos || [])])];
-        const log = generarLog('Creó Gasto Suelto', `Registró gasto en "${item.concepto}"${detalleTrim ? ` (${detalleTrim})` : ''} por ${item.monto} ${item.moneda}. Pagado con ${item.pagadoCon}.`, item);
+        const etqAmb = ambitoVal === 'trabajo' ? 'Trabajo' : 'Personal';
+        const log = generarLog('Creó Gasto Suelto', `Registró gasto [${etqAmb}] en "${item.concepto}"${detalleTrim ? ` (${detalleTrim})` : ''} por ${item.monto} ${item.moneda}. Pagado con ${item.pagadoCon}.`, item);
         guardarEnNube({ ...db, activos: op.activosActualizados, gastosPuntuales: [item, ...(db.gastosPuntuales || [])], historiaConceptos: nuevasCats, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
-        setNuevoGastoPuntual({ concepto: '', detalle: '', monto: '', moneda: 'ARS', walletId: nuevoGastoPuntual.walletId });
+        setNuevoGastoPuntual({ concepto: '', detalle: '', ambito: ambitoVal, monto: '', moneda: 'ARS', walletId: nuevoGastoPuntual.walletId });
         setMostrarInputConceptoLibre(false);
       };
 
@@ -795,24 +840,26 @@
         if (!opNuevo.success) return alert(opNuevo.msg + " (El gasto original no se modificó).");
         const nombreWalletNueva = opNuevo.activosActualizados.find(w => w.id === parseInt(editandoGastoPuntual.walletIdOriginal))?.nombre;
         const detalleTrim = (editandoGastoPuntual.detalle || '').trim();
+        const ambitoVal = editandoGastoPuntual.ambito || 'personal';
         const gastosAc = db.gastosPuntuales.map(g => {
-            if (g.id === editandoGastoPuntual.id) return { ...g, concepto: editandoGastoPuntual.concepto, detalle: detalleTrim, monto: parseFloat(editandoGastoPuntual.monto), moneda: editandoGastoPuntual.moneda, walletIdOriginal: parseInt(editandoGastoPuntual.walletIdOriginal), pagadoCon: nombreWalletNueva };
+            if (g.id === editandoGastoPuntual.id) return { ...g, concepto: editandoGastoPuntual.concepto, detalle: detalleTrim, ambito: ambitoVal, monto: parseFloat(editandoGastoPuntual.monto), moneda: editandoGastoPuntual.moneda, walletIdOriginal: parseInt(editandoGastoPuntual.walletIdOriginal), pagadoCon: nombreWalletNueva };
             return g;
         });
-        const log = generarLog('Editó Gasto Suelto', `Editó gasto a "${editandoGastoPuntual.concepto}"${detalleTrim ? ` (${detalleTrim})` : ''}. Modificó monto a ${editandoGastoPuntual.monto}.`, { original: gastoOrig, nuevo: editandoGastoPuntual });
+        const log = generarLog('Editó Gasto Suelto', `Editó gasto a "${editandoGastoPuntual.concepto}" [${ambitoVal === 'trabajo' ? 'Trabajo' : 'Personal'}]${detalleTrim ? ` (${detalleTrim})` : ''}. Monto: ${editandoGastoPuntual.monto}.`, { original: gastoOrig, nuevo: editandoGastoPuntual });
         guardarEnNube({ ...db, activos: opNuevo.activosActualizados, gastosPuntuales: gastosAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
         setEditandoGastoPuntual(null);
       };
 
       const agregarGastoFijo = (e) => {
         e.preventDefault();
-        const item = { 
-          id: Date.now(), concepto: nuevoGastoFijo.concepto.trim(), monto: parseFloat(nuevoGastoFijo.monto) || 0, moneda: nuevoGastoFijo.moneda, tipo: nuevoGastoFijo.tipo, diaVencimiento: nuevoGastoFijo.diaVencimiento,
+        const ambitoVal = nuevoGastoFijo.ambito || 'personal';
+        const item = {
+          id: Date.now(), concepto: nuevoGastoFijo.concepto.trim(), ambito: ambitoVal, monto: parseFloat(nuevoGastoFijo.monto) || 0, moneda: nuevoGastoFijo.moneda, tipo: nuevoGastoFijo.tipo, diaVencimiento: nuevoGastoFijo.diaVencimiento,
           cuotasTotales: nuevoGastoFijo.tipo === 'cuotas' ? parseInt(nuevoGastoFijo.cuotasTotales) || 1 : null, cuotasPagadas: nuevoGastoFijo.tipo === 'cuotas' ? 0 : null, ultimoPago: null
         };
-        const log = generarLog('Creó Gasto Fijo', `Registró "${item.concepto}" por ${item.monto} ${item.moneda}.`, item);
+        const log = generarLog('Creó Gasto Fijo', `Registró "${item.concepto}" [${ambitoVal === 'trabajo' ? 'Trabajo' : 'Personal'}] por ${item.monto} ${item.moneda}.`, item);
         guardarEnNube({ ...db, gastosFijos: [item, ...(db.gastosFijos || [])], actividad: [log, ...(db.actividad || [])].slice(0, 500) });
-        setNuevoGastoFijo({ concepto: '', monto: '', moneda: 'ARS', tipo: 'fijo', cuotasTotales: '3', diaVencimiento: '1' });
+        setNuevoGastoFijo({ concepto: '', ambito: ambitoVal, monto: '', moneda: 'ARS', tipo: 'fijo', cuotasTotales: '3', diaVencimiento: '1' });
       };
 
       const estaPagadoEsteMes = (itemFijo) => {
@@ -3752,30 +3799,102 @@
       const tCobPendTallUSD = (db.reparacionesFin || []).reduce((acc, item) => item.estadoCobro === 'pendiente' ? acc + (parseFloat(item.montoAdeudadoRestante) || 0) : acc, 0);
       const patrimonioNetoRealUSD = tBillUSD + tActFisUSD + tStkUSD + tDeudCobUSD + tCobPendTallUSD - tDeudPenUSD;
 
+      const obtenerMesKeyGasto = (g) => {
+        if (g.mesKey) return g.mesKey;
+        let d = null;
+        if (g.fechaTimestamp) d = new Date(g.fechaTimestamp);
+        else if (typeof g.id === 'number' && g.id > 1000000000000) d = new Date(g.id);
+        else if (g.fecha) {
+          const p = String(g.fecha).split('/').map(Number);
+          if (p.length === 3) {
+            const anio = p[2] < 100 ? 2000 + p[2] : p[2];
+            d = new Date(anio, p[1] - 1, p[0]);
+          }
+        }
+        if (!d || isNaN(d.getTime())) d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      };
+
+      const formatearNombreMes = (mesKey) => {
+        if (!mesKey || mesKey === 'todos') return 'Todos los meses';
+        const [anio, mes] = mesKey.split('-').map(Number);
+        const nombres = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+        return `${nombres[(mes || 1) - 1] || mes} ${anio}`;
+      };
+
+      const mesesDisponiblesGastos = useMemo(() => {
+        const setM = new Set([mesActualKey]);
+        (db.gastosPuntuales || []).forEach(g => setM.add(obtenerMesKeyGasto(g)));
+        return Array.from(setM).sort((a, b) => b.localeCompare(a));
+      }, [db.gastosPuntuales, mesActualKey]);
+
+      const gastosSueltosFiltrados = useMemo(() => {
+        return (db.gastosPuntuales || []).filter(g => {
+          const amb = g.ambito || 'personal';
+          if (filtroMesGastos !== 'todos' && obtenerMesKeyGasto(g) !== filtroMesGastos) return false;
+          if (filtroAmbitoGastos !== 'todos' && amb !== filtroAmbitoGastos) return false;
+          return true;
+        });
+      }, [db.gastosPuntuales, filtroMesGastos, filtroAmbitoGastos]);
+
+      const gastosFijosFiltrados = useMemo(() => {
+        return (db.gastosFijos || []).filter(f => {
+          const amb = f.ambito || 'personal';
+          if (filtroAmbitoGastos !== 'todos' && amb !== filtroAmbitoGastos) return false;
+          return true;
+        });
+      }, [db.gastosFijos, filtroAmbitoGastos]);
+
+      const resumenGastosVista = useMemo(() => {
+        const sueltosMes = (db.gastosPuntuales || []).filter(g => filtroMesGastos === 'todos' || obtenerMesKeyGasto(g) === filtroMesGastos);
+        const fijosTodos = db.gastosFijos || [];
+        const coti = parseFloat(db.cotizacionDolar) || 1500;
+
+        let fijosUSD = 0; let sueltosUSD = 0; let personalUSD = 0; let trabajoUSD = 0;
+        fijosTodos.forEach(f => {
+          const u = aUSDBase(f.monto, f.moneda, coti);
+          const amb = f.ambito || 'personal';
+          if (filtroAmbitoGastos === 'todos' || amb === filtroAmbitoGastos) fijosUSD += u;
+          if (amb === 'trabajo') trabajoUSD += u; else personalUSD += u;
+        });
+        sueltosMes.forEach(g => {
+          const u = aUSDBase(g.monto, g.moneda, coti);
+          const amb = g.ambito || 'personal';
+          if (filtroAmbitoGastos === 'todos' || amb === filtroAmbitoGastos) sueltosUSD += u;
+          if (amb === 'trabajo') trabajoUSD += u; else personalUSD += u;
+        });
+        return { fijosUSD, sueltosUSD, personalUSD, trabajoUSD };
+      }, [db.gastosPuntuales, db.gastosFijos, filtroMesGastos, filtroAmbitoGastos, db.cotizacionDolar]);
+
       const gastosPorCat = useMemo(() => {
         const mapa = {};
         if (filtroGraficoGastos === 'todos' || filtroGraficoGastos === 'sueltos') {
-          (db.gastosPuntuales || []).forEach(g => {
+          gastosSueltosFiltrados.forEach(g => {
             const val = convertirParaMostrar(g.monto, g.moneda);
             const cat = (g.concepto || 'Otros').trim();
-            if (!mapa[cat]) mapa[cat] = { categoria: cat, montoGrafico: 0, tieneFijo: false, tieneSuelto: false, estadoFijo: null, items: [] };
+            const amb = g.ambito || 'personal';
+            if (!mapa[cat]) mapa[cat] = { categoria: cat, montoGrafico: 0, tieneFijo: false, tieneSuelto: false, estadoFijo: null, ambitos: new Set(), items: [] };
             mapa[cat].montoGrafico += val;
             mapa[cat].tieneSuelto = true;
-            mapa[cat].items.push({ ...g, esFijo: false });
+            mapa[cat].ambitos.add(amb);
+            mapa[cat].items.push({ ...g, ambito: amb, esFijo: false });
           });
         }
         if (filtroGraficoGastos === 'todos' || filtroGraficoGastos === 'fijos') {
-          (db.gastosFijos || []).forEach(f => {
+          gastosFijosFiltrados.forEach(f => {
             const val = convertirParaMostrar(f.monto, f.moneda);
             const cat = (f.concepto || 'Gasto Fijo').trim();
+            const amb = f.ambito || 'personal';
             const est = obtenerEstadoGastoFijo(f);
-            if (!mapa[cat]) mapa[cat] = { categoria: cat, montoGrafico: 0, tieneFijo: false, tieneSuelto: false, estadoFijo: null, items: [] };
+            if (!mapa[cat]) mapa[cat] = { categoria: cat, montoGrafico: 0, tieneFijo: false, tieneSuelto: false, estadoFijo: null, ambitos: new Set(), items: [] };
             mapa[cat].montoGrafico += val;
             mapa[cat].tieneFijo = true;
             mapa[cat].estadoFijo = est;
+            mapa[cat].ambitos.add(amb);
             mapa[cat].items.push({
               id: `fijo_${f.id}`,
               esFijo: true,
+              ambito: amb,
               estadoFijo: est,
               detalle: est.color === 'verde' ? `Gasto Fijo • ${est.texto}` : `Gasto Fijo • Pendiente (${est.texto})`,
               fecha: f.ultimoPago ? `Últ. pago: ${f.ultimoPago}` : `Vence día ${f.diaVencimiento || 1}`,
@@ -3787,9 +3906,33 @@
         }
         const total = Object.values(mapa).reduce((a, b) => a + b.montoGrafico, 0);
         return Object.values(mapa)
-          .map(c => ({ ...c, porcentaje: total ? (c.montoGrafico / total) * 100 : 0 }))
+          .map(c => ({ ...c, ambitosList: Array.from(c.ambitos), porcentaje: total ? (c.montoGrafico / total) * 100 : 0 }))
           .sort((a, b) => b.montoGrafico - a.montoGrafico);
-      }, [db.gastosPuntuales, db.gastosFijos, filtroGraficoGastos, db.cotizacionDolar, monedaVisual]);
+      }, [gastosSueltosFiltrados, gastosFijosFiltrados, filtroGraficoGastos, db.cotizacionDolar, monedaVisual]);
+
+      const agregarPuntoHistorialPatrimonio = (e) => {
+        e.preventDefault();
+        if (!nuevoPuntoPat.mes) return alert('Elegí el mes.');
+        const valUSD = parseFloat(nuevoPuntoPat.patrimonioUSD);
+        if (isNaN(valUSD) || valUSD < 0) return alert('Ingresá un monto válido en USD.');
+        const lista = [...(db.historialPatrimonio || [])];
+        const idx = lista.findIndex(h => h.mes === nuevoPuntoPat.mes);
+        const punto = { mes: nuevoPuntoPat.mes, patrimonioUSD: redondear(valUSD), cotizacion: db.cotizacionDolar, manual: true, actualizadoTs: Date.now() };
+        if (idx !== -1) lista[idx] = punto;
+        else lista.push(punto);
+        lista.sort((a, b) => a.mes.localeCompare(b.mes));
+        const log = generarLog('Cargó Historial Patrimonio', `Registró patrimonio de ${formatearNombreMes(nuevoPuntoPat.mes)}: U$D ${redondear(valUSD)}.`);
+        guardarEnNube({ ...db, historialPatrimonio: lista, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        setNuevoPuntoPat({ mes: '', patrimonioUSD: '' });
+        setMostrarCargaHistPat(false);
+      };
+
+      const eliminarPuntoHistorialPatrimonio = (mesKey) => {
+        if (mesKey === mesActualKey) return alert('El mes actual se actualiza automáticamente con tu patrimonio en vivo.');
+        if (!window.confirm(`¿Eliminar el registro histórico de ${formatearNombreMes(mesKey)}?`)) return;
+        const lista = (db.historialPatrimonio || []).filter(h => h.mes !== mesKey);
+        guardarEnNube({ ...db, historialPatrimonio: lista });
+      };
 
       const logsFiltrados = (db.actividad || []).filter(l => {
           if (filtroUsuario && !l.usuario.toLowerCase().includes(filtroUsuario.toLowerCase())) return false;
@@ -4369,22 +4512,59 @@
               {/* VISTA 2: GASTOS Y ANÁLISIS */}
               {vista === 'gastos' && (
                 <div className="max-w-5xl mx-auto space-y-5 fade-in">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-calendar-days mr-1.5"></i>Carga Fija Mensual</p>
-                      <h2 className="text-xl sm:text-2xl font-black text-amber-400 truncate">{formatDinero(convertirParaMostrar(tGastFijUSD, 'USD'))}</h2>
+                  {/* BARRA DE FILTROS: MES + PERSONAL / TRABAJO */}
+                  <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-3.5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shadow-lg">
+                    <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+                      <span className="text-[10px] font-black text-indigo-300 uppercase tracking-wider"><i className="fa-solid fa-calendar-days mr-1"></i>Mes:</span>
+                      <select value={filtroMesGastos} onChange={e => setFiltroMesGastos(e.target.value)} className="flex-1 sm:flex-initial bg-slate-950 border border-indigo-500/50 rounded-xl px-3 py-1.5 text-white text-xs font-black focus:outline-none">
+                        {mesesDisponiblesGastos.map(m => (
+                          <option key={m} value={m}>{formatearNombreMes(m)}{m === mesActualKey ? ' (Actual)' : ''}</option>
+                        ))}
+                        <option value="todos">📅 Todos los meses (Histórico)</option>
+                      </select>
                     </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
-                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-cart-shopping mr-1.5"></i>Sueltos (Histórico)</p>
-                      <h2 className="text-xl sm:text-2xl font-black text-indigo-400 truncate">{formatDinero(convertirParaMostrar(tGastPuntUSD, 'USD'))}</h2>
+
+                    <div className="bg-slate-950 p-1 rounded-xl border border-slate-800 flex gap-1 w-full sm:w-auto">
+                      {[
+                        { id: 'todos', label: 'Todos' },
+                        { id: 'personal', label: '🏠 Personal' },
+                        { id: 'trabajo', label: '🔧 Trabajo / Taller' }
+                      ].map(amb => (
+                        <button key={amb.id} type="button" onClick={() => setFiltroAmbitoGastos(amb.id)} className={`flex-1 sm:flex-initial px-2.5 py-1.5 rounded-lg text-[11px] font-black transition ${filtroAmbitoGastos === amb.id ? (amb.id === 'trabajo' ? 'bg-cyan-600 text-white shadow' : amb.id === 'personal' ? 'bg-purple-600 text-white shadow' : 'bg-indigo-600 text-white shadow') : 'text-slate-400 hover:text-white'}`}>
+                          {amb.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
+                  {/* 4 TARJETAS RESUMEN DEL MES Y SEPARACIÓN PERSONAL vs TRABAJO */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-calendar-days mr-1.5"></i>Carga Fija Mensual</p>
+                      <h2 className="text-lg sm:text-xl font-black text-amber-400 truncate">{formatDinero(convertirParaMostrar(resumenGastosVista.fijosUSD, 'USD'))}</h2>
+                    </div>
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg">
+                      <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-cart-shopping mr-1.5"></i>Sueltos ({filtroMesGastos === 'todos' ? 'Hist.' : formatearNombreMes(filtroMesGastos).split(' ')[0]})</p>
+                      <h2 className="text-lg sm:text-xl font-black text-indigo-400 truncate">{formatDinero(convertirParaMostrar(resumenGastosVista.sueltosUSD, 'USD'))}</h2>
+                    </div>
+                    <div className="bg-slate-900 border border-purple-500/30 rounded-2xl p-4 shadow-lg">
+                      <p className="text-[10px] font-bold text-purple-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-house-user mr-1.5"></i>Gastos Personales</p>
+                      <h2 className="text-lg sm:text-xl font-black text-purple-300 truncate">{formatDinero(convertirParaMostrar(resumenGastosVista.personalUSD, 'USD'))}</h2>
+                      <p className="text-[9px] text-slate-500 mt-0.5">Costo de vida</p>
+                    </div>
+                    <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-4 shadow-lg">
+                      <p className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-screwdriver-wrench mr-1.5"></i>Gastos Trabajo / Taller</p>
+                      <h2 className="text-lg sm:text-xl font-black text-cyan-300 truncate">{formatDinero(convertirParaMostrar(resumenGastosVista.trabajoUSD, 'USD'))}</h2>
+                      <p className="text-[9px] text-slate-500 mt-0.5">Insumos y operación</p>
+                    </div>
+                  </div>
+
+                  {/* GRÁFICO UNIFICADO DE DISTRIBUCIÓN */}
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-lg space-y-4">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5">
                       <div>
                         <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                          <i className="fa-solid fa-chart-pie mr-2 text-indigo-400"></i>Distribución de Gastos
+                          <i className="fa-solid fa-chart-pie mr-2 text-indigo-400"></i>Distribución de Gastos — {formatearNombreMes(filtroMesGastos)}
                         </h3>
                         <p className="text-[10px] text-slate-500 mt-0.5">
                           Total en vista: <strong className="text-white font-mono">{formatDinero(gastosPorCat.reduce((acc, c) => acc + c.montoGrafico, 0))}</strong> • Tocá una barra para ver el desglose
@@ -4403,7 +4583,7 @@
                       </div>
                     </div>
                     <div className="space-y-3">
-                      {gastosPorCat.length === 0 ? <p className="text-xs text-slate-500 text-center py-3">No hay gastos registrados en esta vista.</p> : gastosPorCat.map((cat, i) => {
+                      {gastosPorCat.length === 0 ? <p className="text-xs text-slate-500 text-center py-3">No hay gastos registrados en este filtro.</p> : gastosPorCat.map((cat, i) => {
                           const abierto = categoriaGastoAbierta === cat.categoria;
                           const colorBarra = cat.tieneFijo && !cat.tieneSuelto
                             ? (cat.estadoFijo?.color === 'verde' ? 'bg-emerald-500' : cat.estadoFijo?.color === 'rojo' ? 'bg-rose-500' : 'bg-amber-500')
@@ -4415,6 +4595,8 @@
                                   <span className="font-bold text-white text-xs flex items-center gap-1.5 flex-wrap">
                                     <i className={`fa-solid ${abierto ? 'fa-chevron-down text-indigo-400' : 'fa-chevron-right text-slate-500'} text-[9px]`}></i>
                                     {cat.categoria}
+                                    {cat.ambitosList?.includes('trabajo') && <span className="bg-cyan-950 text-cyan-300 border border-cyan-600/40 px-1.5 py-0.2 rounded text-[9px] font-black uppercase">Trabajo</span>}
+                                    {cat.ambitosList?.includes('personal') && <span className="bg-purple-950 text-purple-300 border border-purple-600/40 px-1.5 py-0.2 rounded text-[9px] font-black uppercase">Personal</span>}
                                     {cat.tieneFijo && (
                                       <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase border ${cat.estadoFijo?.color === 'verde' ? 'bg-emerald-950 text-emerald-400 border-emerald-600/50' : cat.estadoFijo?.color === 'rojo' ? 'bg-rose-950 text-rose-400 border-rose-600/50' : 'bg-amber-950 text-amber-400 border-amber-600/50'}`}>
                                         Fijo • {cat.estadoFijo?.color === 'verde' ? 'Pagado' : cat.estadoFijo?.color === 'rojo' ? 'Vencido/Hoy' : 'Pendiente'}
@@ -4438,7 +4620,7 @@
                                         <p className={`font-bold truncate ${gItem.esFijo ? (gItem.estadoFijo?.color === 'verde' ? 'text-emerald-400' : gItem.estadoFijo?.color === 'rojo' ? 'text-rose-400' : 'text-amber-400') : 'text-slate-200'}`}>
                                           {gItem.detalle ? gItem.detalle : <span className="text-slate-500 italic font-normal">Sin detalle específico</span>}
                                         </p>
-                                        <p className="text-[10px] text-slate-500">{gItem.fecha} • {gItem.pagadoCon}</p>
+                                        <p className="text-[10px] text-slate-500">{gItem.fecha} • {gItem.pagadoCon} • {gItem.ambito === 'trabajo' ? '🔧 Trabajo' : '🏠 Personal'}</p>
                                       </div>
                                       <span className={`font-mono font-black shrink-0 ${gItem.esFijo ? 'text-amber-400' : 'text-indigo-400'}`}>-{formatDinero(convertirParaMostrar(gItem.monto, gItem.moneda))}</span>
                                     </div>
@@ -4456,8 +4638,12 @@
                     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
                       <div className="border-b border-slate-800 pb-2.5"><h3 className="text-sm font-bold text-white"><i className="fa-solid fa-calendar-check text-amber-400 mr-2"></i>Gastos Fijos y Cuotas</h3></div>
                       <form onSubmit={agregarGastoFijo} className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button type="button" onClick={() => setNuevoGastoFijo({...nuevoGastoFijo, ambito: 'personal'})} className={`py-1 rounded-lg text-[11px] font-black border transition ${(nuevoGastoFijo.ambito || 'personal') === 'personal' ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>🏠 Personal</button>
+                          <button type="button" onClick={() => setNuevoGastoFijo({...nuevoGastoFijo, ambito: 'trabajo'})} className={`py-1 rounded-lg text-[11px] font-black border transition ${nuevoGastoFijo.ambito === 'trabajo' ? 'bg-cyan-600 text-white border-cyan-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>🔧 Trabajo / Taller</button>
+                        </div>
                         <div className="flex gap-2">
-                          <input type="text" required placeholder="Concepto (Ej: Gimnasio)" value={nuevoGastoFijo.concepto} onChange={e => setNuevoGastoFijo({...nuevoGastoFijo, concepto: e.target.value})} className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs" />
+                          <input type="text" required placeholder="Concepto (Ej: Gimnasio / Alquiler)" value={nuevoGastoFijo.concepto} onChange={e => setNuevoGastoFijo({...nuevoGastoFijo, concepto: e.target.value})} className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs" />
                           <select value={nuevoGastoFijo.tipo} onChange={e => setNuevoGastoFijo({...nuevoGastoFijo, tipo: e.target.value})} className="bg-slate-900 border border-slate-700 rounded-xl px-2 py-2 text-white text-xs font-bold"><option value="fijo">Fijo</option><option value="cuotas">Cuotas</option></select>
                         </div>
                         <div className="flex gap-2">
@@ -4474,7 +4660,7 @@
                         </div>
                       </form>
                       <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                        {(db.gastosFijos || []).length === 0 ? <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Vacío.</p> : db.gastosFijos.map(item => {
+                        {gastosFijosFiltrados.length === 0 ? <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Sin gastos fijos en este filtro.</p> : gastosFijosFiltrados.map(item => {
                           const est = obtenerEstadoGastoFijo(item);
                           const cardClase = est.color === 'verde'
                             ? 'bg-emerald-950/25 border-emerald-500/60'
@@ -4502,6 +4688,9 @@
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <p className="font-bold text-white text-xs sm:text-sm truncate">{item.concepto}</p>
+                                    <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase border ${item.ambito === 'trabajo' ? 'bg-cyan-950 text-cyan-300 border-cyan-600/40' : 'bg-purple-950 text-purple-300 border-purple-600/40'}`}>
+                                      {item.ambito === 'trabajo' ? '🔧 Trabajo' : '🏠 Personal'}
+                                    </span>
                                     {item.tipo === 'cuotas' && (
                                       <span className="bg-amber-950 text-amber-400 px-1.5 py-0.5 rounded text-[10px] font-bold">Cuota {item.cuotasPagadas}/{item.cuotasTotales}</span>
                                     )}
@@ -4523,7 +4712,7 @@
                                   <span className={`font-mono font-black text-sm ${est.color === 'verde' ? 'text-emerald-400' : est.color === 'rojo' ? 'text-rose-400' : 'text-amber-400'}`}>
                                     -{formatDinero(convertirParaMostrar(item.monto, item.moneda))}
                                   </span>
-                                  <button onClick={() => setEditandoFijo({...item, diaVencimiento: item.diaVencimiento || '1'})} className="bg-slate-800 text-slate-400 hover:text-white w-6 h-6 rounded text-[10px]"><i className="fa-solid fa-pen"></i></button>
+                                  <button onClick={() => setEditandoFijo({...item, ambito: item.ambito || 'personal', diaVencimiento: item.diaVencimiento || '1'})} className="bg-slate-800 text-slate-400 hover:text-white w-6 h-6 rounded text-[10px]"><i className="fa-solid fa-pen"></i></button>
                                   <button onClick={() => {
                                       if (!window.confirm(`¿Seguro querés ELIMINAR el gasto fijo "${item.concepto}"?`)) return;
                                       const log = generarLog('Eliminó Gasto Fijo', `Eliminó "${item.concepto}" del sistema.`, item);
@@ -4569,28 +4758,32 @@
                     {/* Sueltos */}
                     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
                       <div className="border-b border-slate-800 pb-2.5 flex justify-between items-center">
-                        <h3 className="text-sm font-bold text-white"><i className="fa-solid fa-cart-shopping text-indigo-400 mr-2"></i>Gastos Sueltos</h3>
+                        <h3 className="text-sm font-bold text-white"><i className="fa-solid fa-cart-shopping text-indigo-400 mr-2"></i>Gastos Sueltos ({gastosSueltosFiltrados.length})</h3>
                         {opcionesConcepto.length > 0 && <button onClick={limpiarHistoriaConceptos} title="Limpiar categorías" className="text-slate-500 hover:text-indigo-400 bg-slate-950 px-2 py-1 rounded border border-slate-800 text-[10px]"><i className="fa-solid fa-eraser"></i></button>}
                       </div>
                       <form onSubmit={agregarGastoPuntual} className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button type="button" onClick={() => setNuevoGastoPuntual({...nuevoGastoPuntual, ambito: 'personal'})} className={`py-1 rounded-lg text-[11px] font-black border transition ${(nuevoGastoPuntual.ambito || 'personal') === 'personal' ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>🏠 Personal</button>
+                          <button type="button" onClick={() => setNuevoGastoPuntual({...nuevoGastoPuntual, ambito: 'trabajo'})} className={`py-1 rounded-lg text-[11px] font-black border transition ${nuevoGastoPuntual.ambito === 'trabajo' ? 'bg-cyan-600 text-white border-cyan-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>🔧 Trabajo / Taller</button>
+                        </div>
                         <div className="flex gap-2">
                           {!mostrarInputConceptoLibre ? (
                             <select value={nuevoGastoPuntual.concepto} onChange={e => {
                                 if (e.target.value === 'OTRO') { setMostrarInputConceptoLibre(true); setNuevoGastoPuntual({...nuevoGastoPuntual, concepto: ''}); }
                                 else setNuevoGastoPuntual({...nuevoGastoPuntual, concepto: e.target.value});
                             }} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs">
-                              <option value="">-- Elegir categoría (Ej: Kinesiología) --</option>
+                              <option value="">-- Elegir categoría (Ej: Kinesiología / Insumos) --</option>
                               {opcionesConcepto.map(op => <option key={op} value={op}>{op}</option>)}
                               <option value="OTRO" className="font-bold text-indigo-400">➕ Crear nueva categoría...</option>
                             </select>
                           ) : (
                             <div className="w-full flex gap-2 fade-in">
-                              <input type="text" required autoFocus placeholder="Nombre de la categoría (Ej: Kinesiología)..." value={nuevoGastoPuntual.concepto} onChange={e => setNuevoGastoPuntual({...nuevoGastoPuntual, concepto: e.target.value})} className="flex-1 min-w-0 bg-slate-900 border border-indigo-500 rounded-xl px-3 py-2 text-white text-xs" />
+                              <input type="text" required autoFocus placeholder="Nombre de la categoría..." value={nuevoGastoPuntual.concepto} onChange={e => setNuevoGastoPuntual({...nuevoGastoPuntual, concepto: e.target.value})} className="flex-1 min-w-0 bg-slate-900 border border-indigo-500 rounded-xl px-3 py-2 text-white text-xs" />
                               <button type="button" onClick={() => {setMostrarInputConceptoLibre(false); setNuevoGastoPuntual({...nuevoGastoPuntual, concepto: ''});}} className="bg-slate-800 text-white px-3 py-2 rounded-xl text-xs"><i className="fa-solid fa-xmark"></i></button>
                             </div>
                           )}
                         </div>
-                        <input type="text" placeholder="Detalle / Subconcepto (Opcional — Ej: Bonos, Estampilla, Consulta...)" value={nuevoGastoPuntual.detalle || ''} onChange={e => setNuevoGastoPuntual({...nuevoGastoPuntual, detalle: e.target.value})} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-indigo-500" />
+                        <input type="text" placeholder="Detalle / Subconcepto (Opcional — Ej: Bonos, Alcohol isopropílico...)" value={nuevoGastoPuntual.detalle || ''} onChange={e => setNuevoGastoPuntual({...nuevoGastoPuntual, detalle: e.target.value})} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-indigo-500" />
                         <div className="flex gap-2">
                           <div className="flex-1 flex border border-slate-700 rounded-xl overflow-hidden bg-slate-900">
                             <input type="number" step="any" required placeholder="Monto" value={nuevoGastoPuntual.monto} onChange={e => setNuevoGastoPuntual({...nuevoGastoPuntual, monto: e.target.value})} className="w-full min-w-0 px-3 py-2 bg-transparent text-white font-mono text-xs" />
@@ -4604,18 +4797,21 @@
                         </div>
                       </form>
                       <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-                        {(db.gastosPuntuales || []).length === 0 ? <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Vacío.</p> : db.gastosPuntuales.map(item => (
+                        {gastosSueltosFiltrados.length === 0 ? <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Sin gastos sueltos en este mes/filtro.</p> : gastosSueltosFiltrados.map(item => (
                           <div key={item.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex justify-between items-center gap-2">
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <p className="font-bold text-white text-xs sm:text-sm truncate">{item.concepto}</p>
+                                <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase border ${item.ambito === 'trabajo' ? 'bg-cyan-950 text-cyan-300 border-cyan-600/40' : 'bg-purple-950 text-purple-300 border-purple-600/40'}`}>
+                                  {item.ambito === 'trabajo' ? '🔧 Trabajo' : '🏠 Personal'}
+                                </span>
                                 {item.detalle && <span className="bg-indigo-950/70 border border-indigo-500/30 text-indigo-300 px-1.5 py-0.2 rounded text-[10px] font-medium truncate max-w-[160px]">{item.detalle}</span>}
                               </div>
                               <p className="text-[10px] text-slate-500 mt-0.5">{item.fecha} • {item.pagadoCon} {!modoPrivado && `(${item.monto} ${item.moneda})`}</p>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span className="font-mono font-black text-indigo-400 text-sm mr-1">-{formatDinero(convertirParaMostrar(item.monto, item.moneda))}</span>
-                              <button onClick={() => setEditandoGastoPuntual({...item, detalle: item.detalle || ''})} className="bg-slate-800 hover:bg-slate-700 text-slate-300 w-6 h-6 rounded text-[10px]"><i className="fa-solid fa-pen"></i></button>
+                              <button onClick={() => setEditandoGastoPuntual({...item, ambito: item.ambito || 'personal', detalle: item.detalle || ''})} className="bg-slate-800 hover:bg-slate-700 text-slate-300 w-6 h-6 rounded text-[10px]"><i className="fa-solid fa-pen"></i></button>
                               <button onClick={() => eliminarGastoPuntual(item)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-6 h-6 rounded text-[10px]"><i className="fa-solid fa-trash"></i></button>
                             </div>
                           </div>
@@ -6860,12 +7056,15 @@
                 <div className="max-w-5xl mx-auto space-y-5 fade-in">
 
                   {/* SELECTOR DE PESTAÑA SUPERIOR */}
-                  <div className="bg-slate-900 border border-slate-800 p-1.5 rounded-2xl flex gap-2 shadow-lg">
-                    <button type="button" onClick={() => setTabStats('balance')} className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 ${tabStats === 'balance' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
-                      <i className="fa-solid fa-sack-dollar"></i> Balance Mensual y Finanzas
+                  <div className="bg-slate-900 border border-slate-800 p-1.5 rounded-2xl grid grid-cols-3 gap-1.5 shadow-lg">
+                    <button type="button" onClick={() => setTabStats('balance')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabStats === 'balance' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
+                      <i className="fa-solid fa-sack-dollar"></i> <span>Balance Mensual</span>
                     </button>
-                    <button type="button" onClick={() => setTabStats('baterias')} className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 ${tabStats === 'baterias' ? 'bg-amber-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
-                      <i className="fa-solid fa-battery-full"></i> Rotación de Baterías y Simulador
+                    <button type="button" onClick={() => setTabStats('proyeccion')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabStats === 'proyeccion' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
+                      <i className="fa-solid fa-chart-line"></i> <span>Patrimonio y Proyección</span>
+                    </button>
+                    <button type="button" onClick={() => setTabStats('baterias')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabStats === 'baterias' ? 'bg-amber-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
+                      <i className="fa-solid fa-battery-full"></i> <span>Rotación Baterías</span>
                     </button>
                   </div>
 
@@ -7158,6 +7357,264 @@
                     </div>
                   )}
 
+                  {/* PESTAÑA NUEVA: CURVA DE PATRIMONIO Y PROYECCIÓN REAL A FUTURO */}
+                  {tabStats === 'proyeccion' && (() => {
+                    const guardados = (db.historialPatrimonio || []).filter(h => h && h.mes && h.mes !== mesActualKey);
+                    const puntosReales = [
+                      ...guardados.map(h => ({ mes: h.mes, valUSD: parseFloat(h.patrimonioUSD) || 0, esActual: false, manual: !!h.manual })),
+                      { mes: mesActualKey, valUSD: redondear(patrimonioNetoRealUSD), esActual: true, manual: false }
+                    ].sort((a, b) => a.mes.localeCompare(b.mes));
+
+                    // Ritmo de ahorro real del mes en curso (o promedio de la curva si hay varios meses)
+                    const inicioMesActualTs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+                    let ganMesRealUSD = 0;
+                    const eqMesCalc = (db.ventas || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesActualKey ? acc + (parseInt(v.cantidad) || 1) : acc, 0);
+                    (db.ventas || []).forEach(v => {
+                      if (obtenerMesKeyVenta(v) === mesActualKey) {
+                        ganMesRealUSD += aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + (obtenerCantCargadoresVenta(v) * 5);
+                      }
+                    });
+                    ganMesRealUSD += (calcularBonusMesARS(eqMesCalc) / db.cotizacionDolar);
+                    (db.reparacionesFin || []).forEach(r => {
+                      if ((r.fechaTimestamp || 0) >= inicioMesActualTs) {
+                        const netaR = Math.max(0, (parseFloat(r.montoCobrado) || 0) - (parseFloat(r.costoRepuestoUSD) || 0));
+                        ganMesRealUSD += r.equipoOriginal?.origen === 'gremio' ? netaR : (netaR / 2);
+                      }
+                    });
+                    const gastosMesSueltosUSD = (db.gastosPuntuales || []).filter(g => obtenerMesKeyGasto(g) === mesActualKey).reduce((acc, g) => acc + aUSDBase(g.monto, g.moneda, db.cotizacionDolar), 0);
+                    const gastosMesFijosUSD = (db.gastosFijos || []).reduce((acc, f) => acc + aUSDBase(f.monto, f.moneda, db.cotizacionDolar), 0);
+                    const ahorroRealMesUSD = redondear(ganMesRealUSD - (gastosMesSueltosUSD + gastosMesFijosUSD));
+
+                    const ahorroBaseUSD = proyeccionConfig.modoAhorro === 'manual'
+                      ? (parseFloat(proyeccionConfig.ahorroManualUSD) || 0)
+                      : ahorroRealMesUSD;
+
+                    const horizonteMeses = parseInt(proyeccionConfig.meses) || 12;
+
+                    const sumarMesesKey = (baseKey, nMeses) => {
+                      const [y, m] = baseKey.split('-').map(Number);
+                      const d = new Date(y, (m - 1) + nMeses, 1);
+                      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                    };
+
+                    const pasoProy = horizonteMeses <= 6 ? 1 : horizonteMeses <= 12 ? 2 : 4;
+                    const puntosProyectados = [];
+                    for (let m = pasoProy; m <= horizonteMeses; m += pasoProy) {
+                      puntosProyectados.push({
+                        mes: sumarMesesKey(mesActualKey, m),
+                        etiqueta: `+${m}m`,
+                        valUSD: redondear(patrimonioNetoRealUSD + (ahorroBaseUSD * m)),
+                        esProyectado: true
+                      });
+                    }
+                    if (puntosProyectados.length === 0 || puntosProyectados[puntosProyectados.length - 1].etiqueta !== `+${horizonteMeses}m`) {
+                      puntosProyectados.push({
+                        mes: sumarMesesKey(mesActualKey, horizonteMeses),
+                        etiqueta: `+${horizonteMeses}m`,
+                        valUSD: redondear(patrimonioNetoRealUSD + (ahorroBaseUSD * horizonteMeses)),
+                        esProyectado: true
+                      });
+                    }
+
+                    const serieCompleta = [
+                      ...puntosReales.map(p => ({ ...p, etiqueta: p.esActual ? 'Hoy' : p.mes.slice(5) + '/' + p.mes.slice(2, 4), esProyectado: false })),
+                      ...puntosProyectados
+                    ];
+
+                    const idxHoy = puntosReales.length - 1;
+                    const valores = serieCompleta.map(p => p.valUSD);
+                    const minV = Math.min(...valores, 0);
+                    const maxV = Math.max(...valores, 100);
+                    const rangoV = Math.max(1, maxV - minV);
+
+                    const W = 680; const H = 220; const padL = 18; const padR = 18; const padT = 26; const padB = 34;
+                    const innerW = W - padL - padR;
+                    const innerH = H - padT - padB;
+                    const getX = (i) => serieCompleta.length > 1 ? padL + (i / (serieCompleta.length - 1)) * innerW : W / 2;
+                    const getY = (v) => padT + innerH - ((v - minV) / rangoV) * innerH;
+
+                    const coords = serieCompleta.map((p, i) => ({ ...p, x: getX(i), y: getY(p.valUSD) }));
+                    const coordsReales = coords.slice(0, idxHoy + 1);
+                    const coordsProy = coords.slice(idxHoy);
+
+                    const pathReales = coordsReales.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+                    const pathProy = coordsProy.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+                    const areaFull = coords.length > 1
+                      ? `${coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ')} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + innerH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + innerH).toFixed(1)} Z`
+                      : '';
+
+                    const varVsMesAnt = puntosReales.length >= 2
+                      ? redondear(puntosReales[puntosReales.length - 1].valUSD - puntosReales[puntosReales.length - 2].valUSD)
+                      : null;
+
+                    return (
+                      <div className="space-y-5 fade-in">
+                        {/* CONTROLES DE PROYECCIÓN */}
+                        <div className="bg-slate-900 border border-emerald-500/30 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
+                          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800 pb-3">
+                            <div>
+                              <h3 className="text-sm font-black text-white flex items-center gap-2">
+                                <i className="fa-solid fa-chart-line text-emerald-400"></i> Evolución Real y Proyección de Patrimonio
+                              </h3>
+                              <p className="text-[11px] text-slate-400">Tu patrimonio neto se guarda solo mes a mes y proyecta a futuro según tu ritmo de ahorro.</p>
+                            </div>
+                            <div className="flex gap-1.5 flex-wrap">
+                              {['6', '12', '24'].map(m => (
+                                <button key={m} type="button" onClick={() => setProyeccionConfig({...proyeccionConfig, meses: m})} className={`px-3 py-1.5 rounded-xl text-xs font-black border transition ${proyeccionConfig.meses === m ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'}`}>
+                                  {m === '6' ? '6 Meses' : m === '12' ? '1 Año' : '2 Años'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                            <div className="md:col-span-6 bg-slate-950 border border-slate-800 rounded-xl p-2 flex gap-1.5">
+                              <button type="button" onClick={() => setProyeccionConfig({...proyeccionConfig, modoAhorro: 'real'})} className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-black transition ${proyeccionConfig.modoAhorro === 'real' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
+                                📊 Ritmo real del mes ({ahorroRealMesUSD >= 0 ? '+' : ''}U$D {ahorroRealMesUSD}/mes)
+                              </button>
+                              <button type="button" onClick={() => setProyeccionConfig({...proyeccionConfig, modoAhorro: 'manual'})} className={`flex-1 py-2 px-2.5 rounded-lg text-xs font-black transition ${proyeccionConfig.modoAhorro === 'manual' ? 'bg-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
+                                🎛️ Simular ahorro manual
+                              </button>
+                            </div>
+
+                            {proyeccionConfig.modoAhorro === 'manual' ? (
+                              <div className="md:col-span-6 flex items-center gap-2 bg-purple-950/30 border border-purple-500/40 rounded-xl px-3 py-2">
+                                <span className="text-[10px] font-black text-purple-300 uppercase shrink-0">Ahorro mensual simulado:</span>
+                                <span className="text-emerald-400 font-mono font-black text-xs">+U$D</span>
+                                <input type="number" step="50" value={proyeccionConfig.ahorroManualUSD} onChange={e => setProyeccionConfig({...proyeccionConfig, ahorroManualUSD: e.target.value})} className="w-24 bg-slate-950 border border-purple-500 rounded-lg px-2 py-1 text-white font-mono font-black text-sm text-center focus:outline-none" />
+                                <span className="text-[10px] text-slate-400">/ mes</span>
+                              </div>
+                            ) : (
+                              <div className="md:col-span-6 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 flex justify-between items-center text-xs">
+                                <span className="text-slate-400">Patrimonio hoy: <strong className="text-white font-mono">{formatDinero(convertirParaMostrar(patrimonioNetoRealUSD, 'USD'))}</strong></span>
+                                {varVsMesAnt !== null && (
+                                  <span className={`font-mono font-black text-xs ${varVsMesAnt >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                    {varVsMesAnt >= 0 ? '▲ +' : '▼ -'}{formatDinero(Math.abs(convertirParaMostrar(varVsMesAnt, 'USD')))} vs mes ant.
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* GRÁFICO SVG RESPONSIVO (LÍNEA REAL + LÍNEA PROYECTADA) */}
+                          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2">
+                            <div className="flex justify-between items-center text-[10px] px-1 flex-wrap gap-2">
+                              <div className="flex items-center gap-3">
+                                <span className="flex items-center gap-1.5 text-emerald-400 font-bold"><span className="w-3 h-0.5 bg-emerald-400 inline-block"></span>Real registrado</span>
+                                <span className="flex items-center gap-1.5 text-purple-400 font-bold"><span className="w-3 h-0.5 border-t-2 border-dashed border-purple-400 inline-block"></span>Proyección ({ahorroBaseUSD >= 0 ? '+' : ''}U$D {redondear(ahorroBaseUSD)}/mes)</span>
+                              </div>
+                              <span className="text-slate-500 font-mono">Valores en {monedaVisual}</span>
+                            </div>
+
+                            <div className="w-full overflow-x-auto">
+                              <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[460px] h-52 sm:h-60">
+                                <defs>
+                                  <linearGradient id="gradPatrimonio" x1="0" y1="0" x2="0" y2="1">
+                                    <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
+                                    <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
+                                  </linearGradient>
+                                </defs>
+
+                                {[0, 0.25, 0.5, 0.75, 1].map(f => {
+                                  const yG = padT + innerH * f;
+                                  return <line key={f} x1={padL} y1={yG} x2={W - padR} y2={yG} stroke="#1e293b" strokeWidth="1" strokeDasharray="3 3" />;
+                                })}
+
+                                {areaFull && <path d={areaFull} fill="url(#gradPatrimonio)" />}
+                                {coordsReales.length > 1 && <path d={pathReales} fill="none" stroke="#10b981" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />}
+                                {coordsProy.length > 1 && <path d={pathProy} fill="none" stroke="#a855f7" strokeWidth="2.8" strokeDasharray="6 5" strokeLinecap="round" strokeLinejoin="round" />}
+
+                                {coords.map((c, idx) => {
+                                  const valMostrar = convertirParaMostrar(c.valUSD, 'USD');
+                                  const txtVal = modoPrivado ? '****' : (monedaVisual === 'USD' ? `$${Math.round(valMostrar).toLocaleString('es-AR')}` : `$${(valMostrar / 1000000).toFixed(1)}M`);
+                                  return (
+                                    <g key={idx}>
+                                      <circle cx={c.x} cy={c.y} r={c.esActual ? 6 : 4.5} fill={c.esProyectado ? '#a855f7' : '#10b981'} stroke="#020617" strokeWidth="2" />
+                                      <text x={c.x} y={c.y - 10} textAnchor="middle" fill={c.esProyectado ? '#d8b4fe' : '#6ee7b7'} fontSize="10" fontWeight="bold" fontFamily="monospace">{txtVal}</text>
+                                      <text x={c.x} y={H - 10} textAnchor="middle" fill={c.esActual ? '#ffffff' : '#94a3b8'} fontSize="10" fontWeight={c.esActual ? 'bold' : 'normal'}>{c.etiqueta}</text>
+                                    </g>
+                                  );
+                                })}
+                              </svg>
+                            </div>
+                          </div>
+
+                          {/* HITOS PROYECTADOS */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                            {[
+                              { lbl: 'En 3 Meses', m: 3, color: 'border-cyan-500/40 text-cyan-300' },
+                              { lbl: 'En 6 Meses', m: 6, color: 'border-indigo-500/40 text-indigo-300' },
+                              { lbl: 'En 1 Año', m: 12, color: 'border-purple-500/40 text-purple-300' },
+                              { lbl: 'En 2 Años', m: 24, color: 'border-emerald-500/40 text-emerald-300' }
+                            ].map(h => {
+                              const proyUSD = redondear(patrimonioNetoRealUSD + (ahorroBaseUSD * h.m));
+                              const diffHito = redondear(ahorroBaseUSD * h.m);
+                              return (
+                                <div key={h.m} className={`bg-slate-950 border ${h.color} rounded-xl p-3`}>
+                                  <span className="text-[10px] font-bold uppercase block opacity-80">{h.lbl}</span>
+                                  <span className="font-mono font-black text-white text-sm sm:text-base block mt-0.5">
+                                    {formatDinero(convertirParaMostrar(proyUSD, 'USD'))}
+                                  </span>
+                                  <span className={`text-[10px] font-mono ${diffHito >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                    ({diffHito >= 0 ? '+' : '-'}{formatDinero(Math.abs(convertirParaMostrar(diffHito, 'USD')))})
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* REGISTRO HISTÓRICO DE FOTOS MENSUALES (PERMITE CARGAR MESES ANTERIORES) */}
+                        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
+                          <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 pb-2.5">
+                            <div>
+                              <h4 className="text-xs font-black text-white uppercase tracking-wider"><i className="fa-solid fa-camera text-cyan-400 mr-1.5"></i>Fotos Mensuales de Patrimonio ({puntosReales.length})</h4>
+                              <p className="text-[10px] text-slate-400">Se guarda automáticamente al operar cada mes. Podés sumar meses anteriores para ver tu historial completo.</p>
+                            </div>
+                            <button type="button" onClick={() => setMostrarCargaHistPat(!mostrarCargaHistPat)} className="bg-slate-950 hover:bg-cyan-600 text-cyan-400 hover:text-white border border-cyan-500/40 px-3 py-1.5 rounded-xl text-xs font-bold transition">
+                              <i className={`fa-solid ${mostrarCargaHistPat ? 'fa-chevron-up' : 'fa-plus'} mr-1`}></i>
+                              {mostrarCargaHistPat ? 'Cerrar' : 'Cargar mes anterior'}
+                            </button>
+                          </div>
+
+                          {mostrarCargaHistPat && (
+                            <form onSubmit={agregarPuntoHistorialPatrimonio} className="bg-slate-950 border border-cyan-500/40 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end fade-in">
+                              <div className="sm:col-span-5">
+                                <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Mes (Año y Mes)</label>
+                                <input type="month" required value={nuevoPuntoPat.mes} onChange={e => setNuevoPuntoPat({...nuevoPuntoPat, mes: e.target.value})} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs font-mono" />
+                              </div>
+                              <div className="sm:col-span-4">
+                                <label className="text-[10px] font-bold text-emerald-400 uppercase block mb-1">Patrimonio que tenías (USD)</label>
+                                <input type="number" step="any" required placeholder="Ej: 4500" value={nuevoPuntoPat.patrimonioUSD} onChange={e => setNuevoPuntoPat({...nuevoPuntoPat, patrimonioUSD: e.target.value})} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-xs" />
+                              </div>
+                              <button type="submit" className="sm:col-span-3 bg-cyan-600 hover:bg-cyan-500 text-white font-black py-2 rounded-xl text-xs h-[36px]">Guardar Foto</button>
+                            </form>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                            {[...puntosReales].reverse().map(p => (
+                              <div key={p.mes} className={`bg-slate-950 border rounded-xl p-3 flex justify-between items-center gap-2 text-xs ${p.esActual ? 'border-emerald-500/50' : 'border-slate-800'}`}>
+                                <div>
+                                  <p className="font-black text-white flex items-center gap-1.5">
+                                    {formatearNombreMes(p.mes)}
+                                    {p.esActual && <span className="bg-emerald-950 text-emerald-400 border border-emerald-500/40 px-1.5 py-0.2 rounded text-[9px] uppercase">En vivo</span>}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500 font-mono">Base: U$D {p.valUSD.toLocaleString('es-AR')}</p>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-black text-emerald-400">{formatDinero(convertirParaMostrar(p.valUSD, 'USD'))}</span>
+                                  {!p.esActual && (
+                                    <button type="button" onClick={() => eliminarPuntoHistorialPatrimonio(p.mes)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-6 h-6 rounded text-[10px]" title="Eliminar mes"><i className="fa-solid fa-trash"></i></button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  
                   {/* PESTAÑA 2: ROTACIÓN DE BATERÍAS Y SIMULADOR DE COMPRA */}
                   {tabStats === 'baterias' && (
                     <div className="space-y-5 fade-in">
@@ -8890,6 +9347,7 @@
                   concepto: editandoFijo.concepto,
                   monto: parseFloat(editandoFijo.monto) || 0,
                   moneda: editandoFijo.moneda,
+                  ambito: editandoFijo.ambito || 'personal',
                   diaVencimiento: editandoFijo.diaVencimiento || '1'
                 } : g);
                 const log = generarLog('Editó Gasto Fijo', `Editó "${editandoFijo.concepto}". Monto base: ${editandoFijo.monto} ${editandoFijo.moneda} (Día ${editandoFijo.diaVencimiento || '1'})`, editandoFijo);
@@ -8898,6 +9356,10 @@
               }} className="bg-slate-900 border border-slate-700 rounded-2xl p-5 max-w-xs w-full space-y-4 shadow-2xl">
                 <h3 className="font-black text-white text-base border-b border-slate-800 pb-2.5">Editar Gasto Fijo</h3>
                 <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button type="button" onClick={() => setEditandoFijo({...editandoFijo, ambito: 'personal'})} className={`py-1.5 rounded-lg font-black border transition ${(editandoFijo.ambito || 'personal') === 'personal' ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>🏠 Personal</button>
+                    <button type="button" onClick={() => setEditandoFijo({...editandoFijo, ambito: 'trabajo'})} className={`py-1.5 rounded-lg font-black border transition ${editandoFijo.ambito === 'trabajo' ? 'bg-cyan-600 text-white border-cyan-400' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>🔧 Trabajo / Taller</button>
+                  </div>
                   <div>
                     <label className="text-slate-400 font-bold mb-1 block">Concepto</label>
                     <input type="text" required value={editandoFijo.concepto} onChange={e => setEditandoFijo({...editandoFijo, concepto: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
@@ -9411,6 +9873,10 @@
               <form onSubmit={procesarEdicionGastoPuntual} className="bg-slate-900 border border-slate-700 rounded-2xl p-5 max-w-xs w-full space-y-4 shadow-2xl">
                 <h3 className="font-black text-white text-base border-b border-slate-800 pb-2.5">Editar Gasto</h3>
                 <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button type="button" onClick={() => setEditandoGastoPuntual({...editandoGastoPuntual, ambito: 'personal'})} className={`py-1.5 rounded-lg font-black border transition ${(editandoGastoPuntual.ambito || 'personal') === 'personal' ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>🏠 Personal</button>
+                    <button type="button" onClick={() => setEditandoGastoPuntual({...editandoGastoPuntual, ambito: 'trabajo'})} className={`py-1.5 rounded-lg font-black border transition ${editandoGastoPuntual.ambito === 'trabajo' ? 'bg-cyan-600 text-white border-cyan-400' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>🔧 Trabajo / Taller</button>
+                  </div>
                   <div><label className="text-slate-400 font-bold mb-1 block">Concepto</label><input type="text" required value={editandoGastoPuntual.concepto} onChange={e => setEditandoGastoPuntual({...editandoGastoPuntual, concepto: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" /></div>
                   <div><label className="text-indigo-400 font-bold mb-1 block">Detalle / Subconcepto (Opcional)</label><input type="text" placeholder="Ej: Bonos, Estampilla, Consulta..." value={editandoGastoPuntual.detalle || ''} onChange={e => setEditandoGastoPuntual({...editandoGastoPuntual, detalle: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" /></div>
                   <div>
