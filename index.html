@@ -4109,6 +4109,64 @@
               taller, historial, ventas, stock, cobrar
           };
       }, [busquedaGlobal, db.taller, db.reparacionesFin, db.ventas, db.deudasCobrar, stockAgrupado]);
+      
+      const dividirEnPartesIG = (bloques, { encabezado = '', pie = '', limite = 990 } = {}) => {
+        if (!Array.isArray(bloques) || bloques.length === 0) return [];
+
+        const armarTextoParte = (grupo, idxParte, totalPartes) => {
+          const cab = encabezado
+            ? (totalPartes > 1 && idxParte > 0 ? `*${encabezado} (Parte ${idxParte + 1}/${totalPartes})*\n\n` : `*${encabezado}*\n\n`)
+            : '';
+          const cuerpo = grupo.join('\n\n');
+          const finalPie = (pie && idxParte === totalPartes - 1) ? `\n\n${pie}` : '';
+          return `${cab}${cuerpo}${finalPie}`;
+        };
+
+        const textoUnico = armarTextoParte(bloques, 0, 1);
+        if (textoUnico.length <= limite || bloques.length === 1) {
+          return [{ indice: 0, cantidad: bloques.length, texto: textoUnico, chars: textoUnico.length }];
+        }
+
+        const n = bloques.length;
+        for (let k = 2; k <= n; k++) {
+          const dp = Array.from({ length: k + 1 }, () => Array(n + 1).fill(null));
+          dp[0][0] = { costo: 0, prev: [] };
+
+          for (let p = 1; p <= k; p++) {
+            for (let i = p; i <= n - (k - p); i++) {
+              let mejor = null;
+              for (let j = i - 1; j >= p - 1; j--) {
+                const grupo = bloques.slice(j, i);
+                const txt = armarTextoParte(grupo, p - 1, k);
+                if (txt.length > limite) break;
+                if (!dp[p - 1][j]) continue;
+                const costo = dp[p - 1][j].costo + (txt.length * txt.length);
+                if (!mejor || costo < mejor.costo) {
+                  mejor = { costo, prev: [...dp[p - 1][j].prev, j] };
+                }
+              }
+              dp[p][i] = mejor;
+            }
+          }
+
+          if (dp[k][n]) {
+            const cortes = [...dp[k][n].prev, n];
+            const partes = [];
+            for (let p = 0; p < k; p++) {
+              const grupo = bloques.slice(cortes[p], cortes[p + 1]);
+              const txt = armarTextoParte(grupo, p, k);
+              partes.push({ indice: p, cantidad: grupo.length, texto: txt, chars: txt.length });
+            }
+            return partes;
+          }
+        }
+
+        return bloques.map((b, idx) => {
+          const txt = armarTextoParte([b], idx, bloques.length);
+          return { indice: idx, cantidad: 1, texto: txt, chars: txt.length };
+        });
+      };
+      
       // ==========================================
       // UI RENDER 
       // ==========================================
@@ -7742,7 +7800,7 @@
                     </button>
                   </div>
 
-                  {/* PESTAÑA 1: CUOTAS POSNET (NORMAL, INVERSA, MULTI-EQUIPO, WA/IG Y PARTES DE A 3) */}
+                  {/* PESTAÑA 1: CUOTAS POSNET (NORMAL, INVERSA, MULTI-EQUIPO Y DIVISIÓN EXACTA IG 1000 CAR.) */}
                   {tabCotizador === 'cuotas' && (() => {
                 const montoNum = parseFloat(calcCuotas.monto) || 0;
                 const extraNum = parseFloat(calcCuotas.extraDolar) || 0;
@@ -7751,12 +7809,7 @@
                 const pasoRedondeo = parseInt(calcCuotas.redondeo) || 1;
                 const itemsMulti = calcCuotas.items || [];
                 const enModoMulti = itemsMulti.length > 0;
-                const canal = calcCuotas.canalMensaje || 'whatsapp';
-                const esIG = canal === 'instagram';
-                const neg = (t) => esIG ? t : `*${t}*`;
-                const notaCoti = esIG
-                  ? '⚠️ Aclaración: Los valores en pesos pueden variar según la cotización del dólar del día.'
-                  : '⚠️ _Aclaración: Los valores en pesos pueden variar según la cotización del dólar del día._';
+                const notaCoti = '⚠️ *Aclaración:* Los valores en pesos pueden variar según la cotización del dólar del día.';
 
                 const planInvObj = (calcCuotas.planes || []).find(p => String(p.cuotas) === String(calcCuotas.cuotaInversaPlan)) || (calcCuotas.planes || [])[1] || { cuotas: 6, recargo: 33 };
                 const cuotaInvNum = parseFloat(calcCuotas.cuotaInversaMonto) || 0;
@@ -7843,17 +7896,17 @@
                 };
 
                 const formatearBloqueItemCuotas = (it) => {
-                  const renglones = [`📱 ${neg(it.concepto)}`];
+                  const renglones = [`📱 *${it.concepto}*`];
                   if (calcCuotas.incluirContado) {
                     if (it.moneda === 'USD') {
-                      renglones.push(`💵 Efectivo / Transf.: ${neg(`U$D ${parseFloat(it.monto).toLocaleString('es-AR')}`)} ($${it.calc.baseContadoARS.toLocaleString('es-AR')})`);
+                      renglones.push(`💵 Efectivo / Transf.: *U$D ${parseFloat(it.monto).toLocaleString('es-AR')}* ($${it.calc.baseContadoARS.toLocaleString('es-AR')})`);
                     } else {
-                      renglones.push(`💵 Efectivo / Transf.: ${neg(`$${it.calc.baseContadoARS.toLocaleString('es-AR')}`)}`);
+                      renglones.push(`💵 Efectivo / Transf.: *$${it.calc.baseContadoARS.toLocaleString('es-AR')}*`);
                     }
                   }
                   it.calc.planes.filter(p => p.activo).forEach(p => {
                     const txtTotal = calcCuotas.mostrarTotalEnTexto ? ` (Total: $${p.totalFinal.toLocaleString('es-AR')})` : '';
-                    renglones.push(`- ${neg(`${p.cuotas} cuotas fijas`)} de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
+                    renglones.push(`- *${p.cuotas} cuotas fijas* de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
                   });
                   return renglones.join('\n');
                 };
@@ -7884,10 +7937,10 @@
                   if (copiarDirecto) {
                     const bloques = listaFinal.map(it => {
                       const c = calcularBloqueCuotas(it.monto, it.moneda);
-                      const renglones = [`📱 ${neg(it.concepto)}`];
+                      const renglones = [`📱 *${it.concepto}*`];
                       c.planes.filter(p => p.activo).forEach(p => {
                         const txtTotal = calcCuotas.mostrarTotalEnTexto ? ` (Total: $${p.totalFinal.toLocaleString('es-AR')})` : '';
-                        renglones.push(`- ${neg(`${p.cuotas} cuotas fijas`)} de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
+                        renglones.push(`- *${p.cuotas} cuotas fijas* de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
                       });
                       return renglones.join('\n');
                     });
@@ -7927,49 +7980,39 @@
                   ? calcIndividual.planes
                   : (calcCuotas.modoMulti === 'combo' ? calcCombo.planes : (montoActivoNum > 0 ? calcIndividual.planes : calcCombo.planes));
 
-                // Armar bloques de a 3 equipos para copiar fácil en Instagram / iPhone
-                const partesSeparadas = [];
-                if (enModoMulti && calcCuotas.modoMulti === 'separado' && itemsCalculados.length > 0) {
-                  for (let i = 0; i < itemsCalculados.length; i += 3) {
-                    const grupo = itemsCalculados.slice(i, i + 3);
-                    const textosGrupo = grupo.map(it => formatearBloqueItemCuotas(it));
-                    const esUltima = (i + 3) >= itemsCalculados.length;
-                    if (esUltima && calcCuotas.incluirAvisoCoti !== false) {
-                      textosGrupo.push(notaCoti);
-                    }
-                    partesSeparadas.push({
-                      indice: partesSeparadas.length,
-                      cantidad: grupo.length,
-                      texto: textosGrupo.join('\n\n')
-                    });
-                  }
-                }
+                const agregarNota = calcCuotas.incluirAvisoCoti !== false;
+                const bloquesSeparados = itemsCalculados.map(it => formatearBloqueItemCuotas(it));
+                const partesSeparadas = (enModoMulti && calcCuotas.modoMulti === 'separado' && bloquesSeparados.length > 0)
+                  ? dividirEnPartesIG(bloquesSeparados, {
+                      pie: agregarNota ? notaCoti : '',
+                      limite: 990
+                    })
+                  : [];
 
                 const armarTextoCompletoCuotas = () => {
                   const lineas = [];
-                  const agregarNota = calcCuotas.incluirAvisoCoti !== false;
 
                   if (!enModoMulti) {
                     if (montoActivoNum <= 0) return '';
-                    if (calcCuotas.concepto.trim()) lineas.push(`📱 ${neg(calcCuotas.concepto.trim())}`);
+                    if (calcCuotas.concepto.trim()) lineas.push(`📱 *${calcCuotas.concepto.trim()}*`);
                     if (calcCuotas.incluirContado) {
                       if (monedaActiva === 'USD') {
-                        lineas.push(`💵 Efectivo / Transferencia: ${neg(`U$D ${redondear(montoActivoNum).toLocaleString('es-AR')}`)} ($${calcIndividual.baseContadoARS.toLocaleString('es-AR')})`);
+                        lineas.push(`💵 Efectivo / Transferencia: *U$D ${redondear(montoActivoNum).toLocaleString('es-AR')}* ($${calcIndividual.baseContadoARS.toLocaleString('es-AR')})`);
                       } else {
-                        lineas.push(`💵 Efectivo / Transferencia: ${neg(`$${calcIndividual.baseContadoARS.toLocaleString('es-AR')}`)}`);
+                        lineas.push(`💵 Efectivo / Transferencia: *$${calcIndividual.baseContadoARS.toLocaleString('es-AR')}*`);
                       }
                     }
-                    lineas.push(`💳 ${neg('Tarjeta de Crédito (Cuotas Fijas):')}`);
+                    lineas.push(`💳 *Tarjeta de Crédito (Cuotas Fijas):*`);
                     calcIndividual.planes.filter(p => p.activo).forEach(p => {
                       const txtTotal = calcCuotas.mostrarTotalEnTexto ? ` (Total: $${p.totalFinal.toLocaleString('es-AR')})` : '';
-                      lineas.push(`- ${neg(`${p.cuotas} cuotas fijas`)} de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
+                      lineas.push(`- *${p.cuotas} cuotas fijas* de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
                     });
                     if (agregarNota) { lineas.push(''); lineas.push(notaCoti); }
                     return lineas.join('\n');
                   }
 
                   if (calcCuotas.modoMulti === 'combo') {
-                    lineas.push(`📦 ${neg(`COTIZACIÓN COMBINADA (${itemsCalculados.length} ítems)`)}`);
+                    lineas.push(`📦 *COTIZACIÓN COMBINADA (${itemsCalculados.length} ítems)*`);
                     itemsCalculados.forEach(it => {
                       const pStr = it.moneda === 'USD'
                         ? `U$D ${parseFloat(it.monto).toLocaleString('es-AR')}`
@@ -7977,23 +8020,23 @@
                       lineas.push(`▪️ ${it.concepto} (${pStr})`);
                     });
                     if (calcCuotas.incluirContado) {
-                      lineas.push(`💵 ${neg('Total Contado / Transf.:')} U$D ${redondear(totalComboUSD).toLocaleString('es-AR')} ($${calcCombo.baseContadoARS.toLocaleString('es-AR')})`);
+                      lineas.push(`💵 *Total Contado / Transf.:* U$D ${redondear(totalComboUSD).toLocaleString('es-AR')} ($${calcCombo.baseContadoARS.toLocaleString('es-AR')})`);
                     }
-                    lineas.push(`💳 ${neg('Tarjeta de Crédito (Cuotas Fijas por todo junto):')}`);
+                    lineas.push(`💳 *Tarjeta de Crédito (Cuotas Fijas por todo junto):*`);
                     calcCombo.planes.filter(p => p.activo).forEach(p => {
                       const txtTotal = calcCuotas.mostrarTotalEnTexto ? ` (Total: $${p.totalFinal.toLocaleString('es-AR')})` : '';
-                      lineas.push(`- ${neg(`${p.cuotas} cuotas fijas`)} de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
+                      lineas.push(`- *${p.cuotas} cuotas fijas* de $${p.valorCuota.toLocaleString('es-AR')}${txtTotal}`);
                     });
                     if (agregarNota) { lineas.push(''); lineas.push(notaCoti); }
                     return lineas.join('\n');
                   }
 
-                  const bloques = itemsCalculados.map(it => formatearBloqueItemCuotas(it));
-                  if (agregarNota) bloques.push(notaCoti);
-                  return bloques.join('\n\n');
+                  const todos = agregarNota ? [...bloquesSeparados, notaCoti] : bloquesSeparados;
+                  return todos.join('\n\n');
                 };
 
                 const textoFinalWA = armarTextoCompletoCuotas();
+                const charsCuotas = textoFinalWA.length;
 
                 const copiarCuotasCliente = () => {
                   if (!textoFinalWA) return alert('Ingresá un monto o sumá equipos a la lista primero.');
@@ -8254,18 +8297,20 @@
                       ))}
                     </div>
 
-                    {/* MENSAJE LISTO CON SWITCH WHATSAPP / INSTAGRAM Y COPIADO POR PARTES DE A 3 */}
+                    {/* MENSAJE LISTO PARA WHATSAPP / INSTAGRAM + CONTADOR 1000 CAR. Y PARTES EQUILIBRADAS */}
                     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5 border-b border-slate-800 pb-3">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <div className="bg-slate-950 p-1 rounded-xl border border-slate-800 flex gap-1">
-                            <button type="button" onClick={() => setCalcCuotas({...calcCuotas, canalMensaje: 'whatsapp'})} className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition flex items-center gap-1.5 ${!esIG ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
-                              <i className="fa-brands fa-whatsapp"></i> WhatsApp
-                            </button>
-                            <button type="button" onClick={() => setCalcCuotas({...calcCuotas, canalMensaje: 'instagram'})} className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition flex items-center gap-1.5 ${esIG ? 'bg-gradient-to-r from-pink-600 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
-                              <i className="fa-brands fa-instagram"></i> Instagram
-                            </button>
-                          </div>
+                          <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5 mr-1">
+                            <i className="fa-brands fa-whatsapp text-emerald-400 text-sm"></i>
+                            <i className="fa-brands fa-instagram text-pink-400 text-sm"></i>
+                            <span>Mensaje Listo</span>
+                          </h4>
+                          {charsCuotas > 0 && (
+                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-black border ${charsCuotas <= 990 ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300' : 'bg-pink-950/60 border-pink-500/50 text-pink-300'}`}>
+                              {charsCuotas}/1000 car. IG {charsCuotas <= 990 ? '✅' : `• ${partesSeparadas.length > 1 ? `${partesSeparadas.length} partes` : 'Supera límite'}`}
+                            </span>
+                          )}
                           <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
                             <input type="checkbox" checked={calcCuotas.incluirContado} onChange={e => setCalcCuotas({...calcCuotas, incluirContado: e.target.checked})} className="accent-emerald-500" />
                             Contado
@@ -8280,25 +8325,25 @@
                           </label>
                         </div>
 
-                        <button type="button" onClick={copiarCuotasCliente} disabled={!textoFinalWA} className={`w-full sm:w-auto disabled:opacity-40 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md ${esIG ? 'bg-gradient-to-r from-pink-600 to-purple-600 hover:opacity-90' : 'bg-emerald-600 hover:bg-emerald-500'}`}>
+                        <button type="button" onClick={copiarCuotasCliente} disabled={!textoFinalWA} className="w-full sm:w-auto disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md">
                           <i className={`fa-solid ${calcCuotas.copiado ? 'fa-check' : 'fa-copy'}`}></i>
-                          {calcCuotas.copiado ? '¡Todo Copiado!' : (esIG ? 'Copiar Todo (Sin *)' : 'Copiar Todo (WhatsApp)')}
+                          {calcCuotas.copiado ? '¡Todo Copiado!' : 'Copiar Todo'}
                         </button>
                       </div>
 
-                      {/* BOTONES DE COPIADO POR BLOQUES DE A 3 EQUIPOS (IDEAL INSTAGRAM / IPHONE) */}
+                      {/* DIVISIÓN AUTOMÁTICA EQUILIBRADA SI SUPERA LOS 1000 CARACTERES DE INSTAGRAM */}
                       {partesSeparadas.length > 1 && (
                         <div className="bg-purple-950/30 border border-purple-500/40 rounded-xl p-3 space-y-2 fade-in">
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <span className="text-[10px] font-black text-purple-300 uppercase tracking-wider">
-                              <i className="fa-brands fa-instagram text-pink-400 mr-1.5"></i>Envío en {partesSeparadas.length} partes (Máx. 3 equipos por mensaje para Instagram):
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <span className="text-[10px] font-black text-purple-300 uppercase tracking-wider block">
+                            <i className="fa-brands fa-instagram text-pink-400 mr-1.5"></i>Supera 1.000 caracteres — Dividido en {partesSeparadas.length} partes equilibradas (sin cortar modelos):
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {partesSeparadas.map(parte => (
                               <button key={parte.indice} type="button" onClick={() => copiarParteCuotas(parte)} className={`py-2 px-3 rounded-xl text-xs font-black border transition flex items-center justify-center gap-1.5 ${calcCuotas.copiadoParteIdx === parte.indice ? 'bg-emerald-600 text-white border-emerald-400 shadow' : 'bg-slate-950 hover:bg-purple-600 text-purple-200 hover:text-white border-purple-500/50'}`}>
                                 <i className={`fa-solid ${calcCuotas.copiadoParteIdx === parte.indice ? 'fa-check' : 'fa-copy'}`}></i>
-                                {calcCuotas.copiadoParteIdx === parte.indice ? `¡Copiada ${parte.indice + 1}/${partesSeparadas.length}!` : `Parte ${parte.indice + 1}/${partesSeparadas.length} (${parte.cantidad} eq.)`}
+                                {calcCuotas.copiadoParteIdx === parte.indice
+                                  ? `¡Copiada Parte ${parte.indice + 1}/${partesSeparadas.length}!`
+                                  : `Parte ${parte.indice + 1}/${partesSeparadas.length} (${parte.cantidad} eq. • ${parte.chars} car.)`}
                               </button>
                             ))}
                           </div>
@@ -8313,6 +8358,255 @@
                 );
               })()}
 
+                  {/* PESTAÑA 2: PLAN CANJE MASIVO (CON ESPACIADO PROLIJO Y DIVISIÓN EXACTA IG 1000 CAR.) */}
+                  {tabCotizador === 'canje' && (() => {
+                const dolarContado = parseFloat(db.cotizacionDolar) || 1500;
+                const extraNum = parseFloat(calcCuotas.extraDolar) || 100;
+                const dolarPosnet = dolarContado + extraNum;
+                const pasoRedondeo = parseInt(calcCuotas.redondeo) || 100;
+                const valorTomaNum = parseFloat(planCanje.valorToma) || 0;
+                const valorTomaUSD = planCanje.monedaToma === 'ARS' ? (valorTomaNum / dolarContado) : valorTomaNum;
+                const notaCoti = '⚠️ *Aclaración:* Los valores en pesos pueden variar según la cotización del dólar del día.';
+
+                const parsearMontoCanje = (str) => {
+                  let limpio = (str || '').trim();
+                  if (/^\d{1,3}(\.\d{3})+$/.test(limpio)) limpio = limpio.replace(/\./g, '');
+                  else if (limpio.includes('.') && limpio.includes(',')) {
+                    limpio = limpio.lastIndexOf(',') > limpio.lastIndexOf('.') ? limpio.replace(/\./g, '').replace(',', '.') : limpio.replace(/,/g, '');
+                  } else if (limpio.includes(',')) {
+                    limpio = /^\d{1,3}(,\d{3})+$/.test(limpio) ? limpio.replace(/,/g, '') : limpio.replace(',', '.');
+                  }
+                  return parseFloat(limpio) || 0;
+                };
+
+                const detectarPrecioCanje = (linea) => {
+                  const mUsdPost = linea.match(/\$?\s*(\d[\d.,]*)\s*(?:\b(?:usd|dólares|dolares)\b|u\$d|u\$s|us\$)/i);
+                  if (mUsdPost) { const v = parsearMontoCanje(mUsdPost[1]); if (v > 0) return { monto: v, moneda: 'USD' }; }
+                  const mUsdPre = linea.match(/(?:\b(?:usd)\b|u\$d|u\$s|us\$)\s*\$?\s*(\d[\d.,]*)/i);
+                  if (mUsdPre) { const v = parsearMontoCanje(mUsdPre[1]); if (v > 0) return { monto: v, moneda: 'USD' }; }
+                  const mArsPost = linea.match(/\$?\s*(\d[\d.,]*)\s*\b(?:ars|pesos)\b/i);
+                  if (mArsPost) { const v = parsearMontoCanje(mArsPost[1]); if (v > 0) return { monto: v, moneda: 'ARS' }; }
+                  const mArsPre = linea.match(/\bars\s*\$?\s*(\d[\d.,]*)/i);
+                  if (mArsPre) { const v = parsearMontoCanje(mArsPre[1]); if (v > 0) return { monto: v, moneda: 'ARS' }; }
+                  const todos = [...linea.matchAll(/\$\s*(\d[\d.,]*)/g)];
+                  if (todos.length > 0) {
+                    const v = parsearMontoCanje(todos[todos.length - 1][1]);
+                    if (v > 0) return { monto: v, moneda: v < 10000 ? 'USD' : 'ARS' };
+                  }
+                  return null;
+                };
+
+                const limpiarPrecioDeTitulo = (linea) => {
+                  return linea
+                    .replace(/^(?:📱\s*|\*\s*|[-•]\s*)+/, '')
+                    .replace(/\*+$/, '')
+                    .replace(/(?:\s*[\|•\-–]\s*)?(?:💵|💰)?\s*\$?\s*\d[\d.,]*\s*(?:\b(?:usd|dólares|dolares|ars|pesos)\b|u\$d|u\$s|us\$)\s*$/i, '')
+                    .replace(/(?:\s*[\|•\-–]\s*)?(?:💵|💰)?\s*(?:\b(?:usd|ars)\b|u\$d|u\$s|us\$)\s*\$?\s*\d[\d.,]*\s*$/i, '')
+                    .replace(/(?:\s*[\|•\-–]\s*)?(?:💵|💰)?\s*\$\s*\d[\d.,]*\s*$/i, '')
+                    .replace(/[\s\|•\-–]+$/, '')
+                    .trim();
+                };
+
+                const equiposCanje = (planCanje.textoLista || '').split('\n').map((lineaRaw, idx) => {
+                  const lTrim = lineaRaw.trim();
+                  if (!lTrim) return null;
+                  const pDet = detectarPrecioCanje(lTrim);
+                  if (!pDet) return null;
+                  const tituloLimpio = limpiarPrecioDeTitulo(lTrim) || lTrim;
+                  const precioEqUSD = pDet.moneda === 'USD' ? pDet.monto : (pDet.monto / dolarContado);
+                  const difBrutaUSD = redondear(precioEqUSD - valorTomaUSD);
+                  const difUSD = Math.max(0, difBrutaUSD);
+                  const difARS = Math.round(difUSD * dolarContado);
+                  const basePosnetARS = Math.round(difUSD * dolarPosnet);
+                  const planesDif = (calcCuotas.planes || []).filter(p => p.activo).map(p => {
+                    const rec = parseFloat(p.recargo) || 0;
+                    const totBruto = basePosnetARS * (1 + (rec / 100));
+                    const cBruta = totBruto / p.cuotas;
+                    const vCuota = pasoRedondeo > 1 ? Math.round(cBruta / pasoRedondeo) * pasoRedondeo : Math.round(cBruta);
+                    return { cuotas: p.cuotas, valorCuota: vCuota };
+                  });
+                  return { idx, tituloLimpio, precioEqUSD: redondear(precioEqUSD), difBrutaUSD, difUSD, difARS, planesDif };
+                }).filter(Boolean);
+
+                const nombreEntregaMayus = (planCanje.equipoEntrega || '').trim().toUpperCase();
+                const encabezadoCanje = nombreEntregaMayus
+                  ? `DIFERENCIA ENTREGANDO ${nombreEntregaMayus} COMO PARTE DE PAGO:`
+                  : 'DIFERENCIA ENTREGANDO TU EQUIPO COMO PARTE DE PAGO:';
+
+                const formatearLineaCanje = (eq) => {
+                  if (eq.difBrutaUSD <= 0) {
+                    return `📱 *${eq.tituloLimpio}* | ✅ Mano a mano / Sin diferencia`;
+                  }
+                  const difUsdStr = `$${eq.difUSD.toLocaleString('es-AR')} USD`;
+                  const difArsStr = planCanje.incluirPesos ? ` ($${eq.difARS.toLocaleString('es-AR')} ARS)` : '';
+
+                  if (!planCanje.incluirCuotas) {
+                    return `📱 *${eq.tituloLimpio}* | 💵 *${difUsdStr}*${difArsStr}`;
+                  }
+                  const renglones = [
+                    `📱 *${eq.tituloLimpio}*`,
+                    `💵 Diferencia contado: *${difUsdStr}*${difArsStr}`
+                  ];
+                  eq.planesDif.forEach(p => {
+                    renglones.push(`- *${p.cuotas} cuotas fijas* de $${p.valorCuota.toLocaleString('es-AR')}`);
+                  });
+                  return renglones.join('\n');
+                };
+
+                const llevaPesos = planCanje.incluirPesos || planCanje.incluirCuotas;
+                const agregarNotaCanje = llevaPesos && planCanje.incluirAvisoCoti !== false;
+                const bloquesCanje = equiposCanje.map(formatearLineaCanje);
+
+                // Siempre deja un renglón en blanco (\n\n) entre equipo y equipo
+                const textoCompletoCanje = bloquesCanje.length === 0 ? '' : (() => {
+                  const cuerpo = bloquesCanje.join('\n\n');
+                  return `*${encabezadoCanje}*\n\n${cuerpo}${agregarNotaCanje ? `\n\n${notaCoti}` : ''}`;
+                })();
+
+                const charsCanje = textoCompletoCanje.length;
+                const partesCanje = bloquesCanje.length > 0
+                  ? dividirEnPartesIG(bloquesCanje, {
+                      encabezado: encabezadoCanje,
+                      pie: agregarNotaCanje ? notaCoti : '',
+                      limite: 990
+                    })
+                  : [];
+
+                const copiarCanjeTodo = () => {
+                  if (!textoCompletoCanje) return alert('Pegá al menos una línea de equipo con precio primero.');
+                  navigator.clipboard.writeText(textoCompletoCanje);
+                  setPlanCanje({ ...planCanje, copiadoTodo: true, copiadoParteIdx: null });
+                  setTimeout(() => setPlanCanje(prev => ({ ...prev, copiadoTodo: false })), 2500);
+                };
+
+                const copiarCanjeParte = (parte) => {
+                  navigator.clipboard.writeText(parte.texto);
+                  setPlanCanje({ ...planCanje, copiadoParteIdx: parte.indice, copiadoTodo: false });
+                  setTimeout(() => setPlanCanje(prev => ({ ...prev, copiadoParteIdx: null })), 2500);
+                };
+
+                return (
+                  <div className="space-y-5 fade-in">
+                    <div className="bg-slate-900 border border-purple-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
+                      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-3">
+                        <div>
+                          <h3 className="text-sm font-black text-white flex items-center gap-2">
+                            <i className="fa-solid fa-arrows-rotate text-purple-400"></i> Cotizador de Plan Canje Masivo
+                          </h3>
+                          <p className="text-[11px] text-slate-400">Cargá el usado del cliente, pegá tu lista de stock y sacá todas las diferencias en 1 clic.</p>
+                        </div>
+                        <div className="bg-purple-950/60 border border-purple-500/40 rounded-xl px-3 py-1.5 text-right shrink-0">
+                          <span className="text-[9px] font-bold text-purple-300 uppercase block">Toma Aplicada</span>
+                          <span className="font-mono font-black text-white text-sm">
+                            - U$D {redondear(valorTomaUSD).toLocaleString('es-AR')} USD
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                        <div className="sm:col-span-7">
+                          <label className="text-[10px] font-bold text-purple-300 uppercase block mb-1">1. Equipo que entrega el cliente</label>
+                          <input type="text" placeholder="Ej: iPhone 13 128GB / iPhone 14 Pro 256GB" value={planCanje.equipoEntrega} onChange={e => setPlanCanje({...planCanje, equipoEntrega: e.target.value})} className="w-full bg-slate-950 border border-purple-500/50 rounded-xl px-3 py-2 text-white text-xs font-bold focus:outline-none focus:border-purple-400" />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="text-[10px] font-bold text-emerald-400 uppercase block mb-1">2. Monto al que se lo tomamos</label>
+                          <div className="flex">
+                            <input type="number" step="any" placeholder="Ej: 350" value={planCanje.valorToma} onChange={e => setPlanCanje({...planCanje, valorToma: e.target.value})} className="w-full min-w-0 bg-slate-950 border border-emerald-500/60 rounded-l-xl px-3 py-2 text-emerald-400 font-mono font-black text-sm focus:outline-none" />
+                            <select value={planCanje.monedaToma} onChange={e => setPlanCanje({...planCanje, monedaToma: e.target.value})} className="bg-slate-950 border border-emerald-500/60 border-l-0 rounded-r-xl px-2.5 py-2 text-white text-xs font-black">
+                              <option value="USD">USD</option>
+                              <option value="ARS">ARS</option>
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex justify-between items-center gap-2">
+                          <label className="text-[10px] font-black text-slate-300 uppercase tracking-wider">
+                            <i className="fa-solid fa-paste text-purple-400 mr-1.5"></i>3. Pegá la lista de equipos disponibles (1 por renglón)
+                          </label>
+                          <div className="flex items-center gap-3">
+                            {equiposCanje.length > 0 && (
+                              <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/40 px-2 py-0.5 rounded-lg">
+                                {equiposCanje.length} {equiposCanje.length === 1 ? 'equipo detectado' : 'equipos detectados'}
+                              </span>
+                            )}
+                            {planCanje.textoLista && (
+                              <button type="button" onClick={() => setPlanCanje({...planCanje, textoLista: ''})} className="text-[10px] text-rose-400 hover:underline font-bold">Limpiar</button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          rows="5"
+                          placeholder={'Pegá tu lista acá, por ejemplo:\niPhone 17 Pro Max | 256 GB | 🔋 96-99% | 🎨 Naranja | 💵 $1245 USD\niPhone 17 Pro Max | 256 GB | 🔋 95% | 🎨 Silver | 💵 $1235 USD'}
+                          value={planCanje.textoLista}
+                          onChange={e => setPlanCanje({...planCanje, textoLista: e.target.value})}
+                          className="w-full bg-slate-950 border border-slate-700 focus:border-purple-500 rounded-xl p-3 text-white text-xs font-mono focus:outline-none resize-y"
+                        ></textarea>
+                      </div>
+                    </div>
+
+                    {/* RESULTADO Y COPIADO PARA WHATSAPP / INSTAGRAM */}
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
+                      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5 border-b border-slate-800 pb-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5 mr-1">
+                            <i className="fa-brands fa-whatsapp text-emerald-400 text-sm"></i>
+                            <i className="fa-brands fa-instagram text-pink-400 text-sm"></i>
+                            <span>Mensaje Listo</span>
+                          </h4>
+                          {charsCanje > 0 && (
+                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-black border ${charsCanje <= 990 ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300' : 'bg-pink-950/60 border-pink-500/50 text-pink-300'}`}>
+                              {charsCanje}/1000 car. IG {charsCanje <= 990 ? '✅' : `• ${partesCanje.length} partes`}
+                            </span>
+                          )}
+                          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
+                            <input type="checkbox" checked={planCanje.incluirPesos} onChange={e => setPlanCanje({...planCanje, incluirPesos: e.target.checked})} className="accent-emerald-500" />
+                            Mostrar en ARS
+                          </label>
+                          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
+                            <input type="checkbox" checked={planCanje.incluirCuotas} onChange={e => setPlanCanje({...planCanje, incluirCuotas: e.target.checked})} className="accent-indigo-500" />
+                            Sumar Cuotas Posnet
+                          </label>
+                          {llevaPesos && (
+                            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
+                              <input type="checkbox" checked={planCanje.incluirAvisoCoti !== false} onChange={e => setPlanCanje({...planCanje, incluirAvisoCoti: e.target.checked})} className="accent-amber-500" />
+                              Aviso cotización
+                            </label>
+                          )}
+                        </div>
+
+                        <button type="button" onClick={copiarCanjeTodo} disabled={!textoCompletoCanje} className="w-full sm:w-auto disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md">
+                          <i className={`fa-solid ${planCanje.copiadoTodo ? 'fa-check' : 'fa-copy'}`}></i>
+                          {planCanje.copiadoTodo ? '¡Lista Copiada!' : 'Copiar Todo'}
+                        </button>
+                      </div>
+
+                      {partesCanje.length > 1 && (
+                        <div className="bg-purple-950/30 border border-purple-500/40 rounded-xl p-3 space-y-2 fade-in">
+                          <span className="text-[10px] font-black text-purple-300 uppercase tracking-wider block">
+                            <i className="fa-brands fa-instagram text-pink-400 mr-1.5"></i>Supera 1.000 caracteres — Dividido en {partesCanje.length} partes equilibradas (sin cortar modelos):
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {partesCanje.map(parte => (
+                              <button key={parte.indice} type="button" onClick={() => copiarCanjeParte(parte)} className={`py-2 px-3 rounded-xl text-xs font-black border transition flex items-center justify-center gap-1.5 ${planCanje.copiadoParteIdx === parte.indice ? 'bg-emerald-600 text-white border-emerald-400 shadow' : 'bg-slate-950 hover:bg-purple-600 text-purple-200 hover:text-white border-purple-500/50'}`}>
+                                <i className={`fa-solid ${planCanje.copiadoParteIdx === parte.indice ? 'fa-check' : 'fa-copy'}`}></i>
+                                {planCanje.copiadoParteIdx === parte.indice
+                                  ? `¡Copiada Parte ${parte.indice + 1}/${partesCanje.length}!`
+                                  : `Parte ${parte.indice + 1}/${partesCanje.length} (${parte.cantidad} eq. • ${parte.chars} car.)`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <pre className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 pb-6 text-xs text-slate-200 font-sans whitespace-pre-wrap leading-relaxed min-h-[110px] max-h-96 overflow-y-auto select-text">
+                        {textoCompletoCanje || 'Completá el equipo que entrega, el valor de toma y pegá tu lista arriba para generar las diferencias al instante.'}
+                      </pre>
+                    </div>
+                  </div>
+                );
+              })()}
                   {/* PESTAÑA 2: PLAN CANJE MASIVO (LISTA DE DIFERENCIAS + CUOTAS OPCIONALES + WA/IG) */}
                   {tabCotizador === 'canje' && (() => {
                 const dolarContado = parseFloat(db.cotizacionDolar) || 1500;
