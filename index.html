@@ -214,6 +214,7 @@
       const [desgloseCobrarId, setDesgloseCobrarId] = useState(null); 
       const [desgloseDeudaId, setDesgloseDeudaId] = useState(null); 
       const [mostrarDeudasPagadas, setMostrarDeudasPagadas] = useState(false);
+      const [editandoDeudaPagada, setEditandoDeudaPagada] = useState(null);
       
       const [editandoActivo, setEditandoActivo] = useState(null);
       const [liquidandoActivo, setLiquidandoActivo] = useState(null);
@@ -3402,9 +3403,13 @@
                   if (val > 0) {
                       items.push({
                           id: `log_${l.id}`,
+                          logId: l.id,
                           ts: tsLog,
                           fecha: new Date(tsLog).toLocaleDateString('es-AR'),
                           acreedor,
+                          origen,
+                          montoRaw: val,
+                          monedaRaw: mon,
                           detalle: `Abono desde ${origen} (${val} ${mon})`,
                           montoUSD: aUSDBase(val, mon, coti),
                           viaDirecta: false,
@@ -3418,6 +3423,112 @@
           const totalUSD = items.reduce((acc, it) => acc + it.montoUSD, 0);
           return { totalUSD, items };
       };
+
+      const eliminarPagoLogDeuda = (pagoLog) => {
+          if (!window.confirm(`¿Eliminar el pago de "${pagoLog.acreedor}" (${pagoLog.montoRaw} ${pagoLog.monedaRaw} del ${pagoLog.fecha})?\n\nDejará de restar de tu Liquidez Libre del Mes.`)) return;
+          const actividadLimpia = (db.actividad || []).filter(l => l.id !== pagoLog.logId);
+          const log = generarLog('Eliminó Pago de Deuda (Historial)', `Borró el pago recuperado de "${pagoLog.acreedor}" (${pagoLog.montoRaw} ${pagoLog.monedaRaw}).`);
+          guardarEnNube({ ...db, actividad: [log, ...actividadLimpia].slice(0, 500) });
+      };
+
+      const eliminarMovimientoDeuda = (itemDeuda, mov, idxMov) => {
+          const monDeuda = itemDeuda.moneda || 'USD';
+          const monMov = mov.moneda || monDeuda;
+          const valMov = parseFloat(mov.monto) || 0;
+          let valEnMonDeuda = valMov;
+          if (monMov === 'ARS' && monDeuda === 'USD') valEnMonDeuda = valMov / db.cotizacionDolar;
+          if (monMov === 'USD' && monDeuda === 'ARS') valEnMonDeuda = valMov * db.cotizacionDolar;
+
+          const esAbono = mov.tipo === 'abono';
+          const aviso = esAbono
+              ? `Se volverá a SUMAR al saldo pendiente con "${itemDeuda.acreedor}" (no modifica billeteras).`
+              : `Se RESTARÁ del saldo pendiente con "${itemDeuda.acreedor}".`;
+          if (!window.confirm(`¿Eliminar "${mov.motivo || 'este movimiento'}" del desglose?\n\n${aviso}`)) return;
+
+          const saldoActual = parseFloat(itemDeuda.monto) || 0;
+          const nuevoSaldo = esAbono ? (saldoActual + valEnMonDeuda) : Math.max(0, saldoActual - valEnMonDeuda);
+          const movsRestantes = (itemDeuda.movimientos || []).filter((_, i) => i !== idxMov);
+
+          const deudasAc = (db.deudas || []).map(d => d.id === itemDeuda.id ? {
+              ...d,
+              monto: monDeuda === 'ARS' ? Math.round(nuevoSaldo) : redondear(nuevoSaldo),
+              movimientos: movsRestantes
+          } : d);
+          const log = generarLog('Eliminó Movimiento en Deuda', `Quitó "${mov.motivo}" (${redondear(valMov)} ${monMov}) de la deuda con "${itemDeuda.acreedor}".`);
+          guardarEnNube({ ...db, deudas: deudasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+      };
+
+      const guardarEdicionDeudaPagada = (e) => {
+          e.preventDefault();
+          if (!editandoDeudaPagada) return;
+          const nvoMonto = parseFloat(editandoDeudaPagada.monto);
+          if (isNaN(nvoMonto) || nvoMonto <= 0) return alert('Ingresá un monto mayor a 0.');
+          if (!window.confirm(`¿Confirmás guardar los cambios en el pago a "${editandoDeudaPagada.acreedor}"?`)) return;
+
+          const acreedorLimpio = (editandoDeudaPagada.acreedor || '').trim();
+          const nvaMon = editandoDeudaPagada.moneda || 'ARS';
+          const nvoUSD = aUSDBase(nvoMonto, nvaMon, db.cotizacionDolar);
+
+          if (editandoDeudaPagada.tipoRegistro === 'log') {
+              const origenLimpio = ((editandoDeudaPagada.origen || 'Billetera').trim()).replace(/\./g, '') || 'Billetera';
+              const actividadAc = (db.actividad || []).map(l => {
+                  if (l.id === editandoDeudaPagada.logId) {
+                      return {
+                          ...l,
+                          detalle: `Pagó ${nvoMonto} ${nvaMon} a "${acreedorLimpio}" desde ${origenLimpio}. Restan 0.00 ${nvaMon}.`
+                      };
+                  }
+                  return l;
+              });
+              const log = generarLog('Editó Pago de Deuda (Historial)', `Ajustó pago recuperado a "${acreedorLimpio}": ${nvoMonto} ${nvaMon}.`);
+              guardarEnNube({ ...db, actividad: [log, ...actividadAc].slice(0, 500) });
+          } else {
+              const motivoLimpio = (editandoDeudaPagada.motivo || '').trim();
+              const deudasPagAc = (db.deudasPagadas || []).map(d => {
+                  if (d.id !== editandoDeudaPagada.id) return d;
+                  const movsOrig = Array.isArray(d.movimientos) ? d.movimientos : [];
+                  const abonos = movsOrig.filter(m => m.tipo === 'abono');
+                  let movsAc;
+
+                  if (abonos.length === 1) {
+                      movsAc = movsOrig.map(m => m.tipo === 'abono' ? {
+                          ...m,
+                          monto: nvaMon === 'ARS' ? Math.round(nvoMonto) : redondear(nvoMonto),
+                          moneda: nvaMon,
+                          montoOriginal: nvoMonto,
+                          monedaOriginal: nvaMon,
+                          montoUSD: nvoUSD
+                      } : m);
+                  } else if (abonos.length > 1) {
+                      const sumaAntUSD = abonos.reduce((acc, m) => acc + (m.montoUSD !== undefined ? parseFloat(m.montoUSD) : aUSDBase(m.monto, m.moneda || d.moneda || 'USD', db.cotizacionDolar)), 0);
+                      const factor = sumaAntUSD > 0 ? (nvoUSD / sumaAntUSD) : 1;
+                      movsAc = movsOrig.map(m => {
+                          if (m.tipo !== 'abono') return m;
+                          const antMUSD = m.montoUSD !== undefined ? parseFloat(m.montoUSD) : aUSDBase(m.monto, m.moneda || d.moneda || 'USD', db.cotizacionDolar);
+                          const nvoMUSD = antMUSD * factor;
+                          const nvoMMon = nvaMon === 'ARS' ? Math.round(nvoMUSD * db.cotizacionDolar) : redondear(nvoMUSD);
+                          return { ...m, monto: nvoMMon, moneda: nvaMon, montoUSD: nvoMUSD };
+                      });
+                  } else {
+                      movsAc = [{ id: Date.now(), fechaTimestamp: d.fechaCancelacionTs || Date.now(), fecha: d.fechaCancelacion || new Date().toLocaleDateString('es-AR'), motivo: 'Pago registrado (editado)', monto: nvoMonto, moneda: nvaMon, montoUSD: nvoUSD, tipo: 'abono' }, ...movsOrig];
+                  }
+
+                  return {
+                      ...d,
+                      acreedor: acreedorLimpio,
+                      motivo: motivoLimpio,
+                      moneda: nvaMon,
+                      totalPagado: nvaMon === 'ARS' ? Math.round(nvoMonto) : redondear(nvoMonto),
+                      movimientos: movsAc
+                  };
+              });
+              const log = generarLog('Editó Deuda Cancelada', `Editó "${acreedorLimpio}" en el historial de deudas pagadas a ${nvoMonto} ${nvaMon}.`);
+              guardarEnNube({ ...db, deudasPagadas: deudasPagAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+          }
+
+          setEditandoDeudaPagada(null);
+      };
+      
       const balanceFinanciero = useMemo(() => {
           const ahora = new Date();
           let desdeTs = 0;
@@ -5782,9 +5893,16 @@
                                       <p className="font-bold text-white truncate">{m.motivo}</p>
                                       <p className="text-[10px] text-slate-500 font-mono mt-0.5">{m.fecha} {!modoPrivado && `• Base: ${redondear(parseFloat(m.monto))} ${m.moneda}`}</p>
                                     </div>
-                                    <span className={`font-mono font-black shrink-0 ${m.tipo === 'abono' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                      {m.tipo === 'abono' ? '-' : '+'}{formatDinero(convertirParaMostrar(m.monto, m.moneda, monedaVisual), monedaVisual)}
-                                    </span>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className={`font-mono font-black ${m.tipo === 'abono' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                        {m.tipo === 'abono' ? '-' : '+'}{formatDinero(convertirParaMostrar(m.monto, m.moneda, monedaVisual), monedaVisual)}
+                                      </span>
+                                      {item.movimientos && item.movimientos.length > 0 && (
+                                        <button type="button" onClick={() => eliminarMovimientoDeuda(item, m, idxM)} className="bg-rose-950/80 hover:bg-rose-800 text-rose-400 hover:text-white w-6 h-6 rounded text-[10px] transition" title="Eliminar este movimiento y ajustar saldo">
+                                          <i className="fa-solid fa-trash"></i>
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
                                 ))}
                               </div>
@@ -5841,6 +5959,9 @@
                                         <button type="button" onClick={() => setDesgloseDeudaId(desgloseDeudaId === `pag_${item.id}` ? null : `pag_${item.id}`)} className="bg-slate-900 hover:bg-slate-800 text-emerald-400 border border-emerald-500/30 px-2 py-1 rounded-lg text-[10px] font-bold">
                                           <i className={`fa-solid ${desgloseDeudaId === `pag_${item.id}` ? 'fa-chevron-up' : 'fa-list-ul'}`}></i>
                                         </button>
+                                        <button type="button" onClick={() => setEditandoDeudaPagada({ tipoRegistro: 'archivada', id: item.id, acreedor: item.acreedor || '', motivo: item.motivo || '', monto: String(item.totalPagado || 0), moneda: item.moneda || 'USD' })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-6 h-6 rounded-lg text-[10px]" title="Editar deuda cancelada">
+                                          <i className="fa-solid fa-pen"></i>
+                                        </button>
                                         <button type="button" onClick={() => {
                                           if (!window.confirm(`¿Eliminar "${item.acreedor}" del historial de deudas canceladas?`)) return;
                                           guardarEnNube({ ...db, deudasPagadas: (db.deudasPagadas || []).filter(x => x.id !== item.id) });
@@ -5879,9 +6000,17 @@
                                           <p className="font-bold text-white truncate">{p.acreedor} <span className="text-[10px] text-slate-500 font-mono ml-1">({p.fecha})</span></p>
                                           <p className="text-[11px] text-slate-400 truncate">{p.detalle}</p>
                                         </div>
-                                        <span className="font-mono font-black text-emerald-400 shrink-0">
-                                          {formatDinero(convertirParaMostrar(p.montoUSD, 'USD', monedaVisual), monedaVisual)}
-                                        </span>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <span className="font-mono font-black text-emerald-400 mr-1">
+                                            {formatDinero(convertirParaMostrar(p.montoUSD, 'USD', monedaVisual), monedaVisual)}
+                                          </span>
+                                          <button type="button" onClick={() => setEditandoDeudaPagada({ tipoRegistro: 'log', logId: p.logId, acreedor: p.acreedor || '', origen: p.origen || 'Billetera', monto: String(p.montoRaw || 0), moneda: p.monedaRaw || 'ARS' })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-6 h-6 rounded-lg text-[10px]" title="Editar pago recuperado">
+                                            <i className="fa-solid fa-pen"></i>
+                                          </button>
+                                          <button type="button" onClick={() => eliminarPagoLogDeuda(p)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-6 h-6 rounded-lg text-[10px]" title="Eliminar pago del historial">
+                                            <i className="fa-solid fa-trash"></i>
+                                          </button>
+                                        </div>
                                       </div>
                                     ))}
                                   </div>
@@ -8457,6 +8586,47 @@
             </div>
           )}
 
+          {editandoDeudaPagada && (
+            <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-4 z-50 fade-in">
+              <form onSubmit={guardarEdicionDeudaPagada} className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 max-w-xs w-full space-y-4 shadow-2xl">
+                <h3 className="font-black text-white text-base border-b border-slate-800 pb-2.5">
+                  <i className="fa-solid fa-pen text-emerald-400 mr-2"></i>Editar Pago de Deuda
+                </h3>
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="text-slate-400 font-bold mb-1 block">Acreedor</label>
+                    <input type="text" required value={editandoDeudaPagada.acreedor} onChange={e => setEditandoDeudaPagada({...editandoDeudaPagada, acreedor: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+                  </div>
+                  {editandoDeudaPagada.tipoRegistro === 'log' ? (
+                    <div>
+                      <label className="text-slate-400 font-bold mb-1 block">Billetera / Origen</label>
+                      <input type="text" required value={editandoDeudaPagada.origen || ''} onChange={e => setEditandoDeudaPagada({...editandoDeudaPagada, origen: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-slate-400 font-bold mb-1 block">Motivo</label>
+                      <input type="text" required value={editandoDeudaPagada.motivo || ''} onChange={e => setEditandoDeudaPagada({...editandoDeudaPagada, motivo: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+                    </div>
+                  )}
+                  <div>
+                    <label className="text-emerald-400 font-bold mb-1 block">Monto Pagado</label>
+                    <div className="flex gap-2">
+                      <input type="number" step="any" required value={editandoDeudaPagada.monto} onChange={e => setEditandoDeudaPagada({...editandoDeudaPagada, monto: e.target.value})} className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
+                      <select value={editandoDeudaPagada.moneda} onChange={e => setEditandoDeudaPagada({...editandoDeudaPagada, moneda: e.target.value})} className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-white font-bold">
+                        <option value="ARS">ARS</option>
+                        <option value="USD">USD</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex gap-2 pt-1">
+                  <button type="submit" className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl transition text-xs">Guardar</button>
+                  <button type="button" onClick={() => setEditandoDeudaPagada(null)} className="bg-slate-800 text-white font-bold px-4 py-2.5 rounded-xl transition text-xs">Cancelar</button>
+                </div>
+              </form>
+            </div>
+          )}
+          
           {editandoDeuda && (
             <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-4 z-50 fade-in">
               <form onSubmit={(e) => {
