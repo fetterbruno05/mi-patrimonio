@@ -215,8 +215,10 @@
       const [editandoVenta, setEditandoVenta] = useState(null);
       const [mostrarVentaFantasma, setMostrarVentaFantasma] = useState(false);
       const [ventaFantasma, setVentaFantasma] = useState({ cantidad: '7', nota: 'Ventas del mes previas al sistema', acreditarBonus: true });
+      const [mostrarCargadorSuelto, setMostrarCargadorSuelto] = useState(false);
+      const [nuevoCargadorSuelto, setNuevoCargadorSuelto] = useState({ cantidad: '1', nota: 'Cargador 20W USB-C' });
       
-      const [nuevaReparacion, setNuevaReparacion] = useState({ origen: 'cliente', gremio: '', modelo: '', imei: '', clienteNombre: '', clienteTelefono: '', estadoVisual: '', falla: '', presupuesto: '', presupuestoMoneda: 'ARS', reparadoAntesIngreso: 'no', detalleReparadoIngreso: '' });
+      const [nuevaReparacion, setNuevaReparacion] = useState({ origen: 'cliente', gremio: '', modelo: '', imei: '', clienteNombre: '', clienteTelefono: '', estadoVisual: '', falla: '', presupuesto: '', presupuestoMoneda: 'ARS', sena: '', senaMoneda: 'ARS', senaMetodo: 'Efectivo', reparadoAntesIngreso: 'no', detalleReparadoIngreso: '' });
       const [mostrarInputGremioLibre, setMostrarInputGremioLibre] = useState(false);
       const [nuevaReparacionFinalizada, setNuevaReparacionFinalizada] = useState({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '' });
       const [menuRepFinAbierto, setMenuRepFinAbierto] = useState(false);
@@ -1982,7 +1984,7 @@
       const aplicarBonusVentasSiCorresponde = (mesKey, ventasLista, deudasCobrarLista, bonosMapOriginal) => {
           const bonosAc = { ...(bonosMapOriginal || {}) };
           const deudasAc = [...(deudasCobrarLista || [])];
-          const eqMes = (ventasLista || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesKey ? acc + (parseInt(v.cantidad) || 1) : acc, 0);
+          const eqMes = (ventasLista || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesKey ? acc + (v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1)) : acc, 0);
           const bonusObjetivo = calcularBonusMesARS(eqMes);
           const yaAcreditado = parseFloat(bonosAc[mesKey]) || 0;
           const diffARS = bonusObjetivo - yaAcreditado;
@@ -2077,6 +2079,59 @@
           guardarEnNube({ ...db, ventas: ventasAc, deudasCobrar: deudasCobrarAc, bonosVentasAcreditados: bonosAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
           setMostrarVentaFantasma(false);
       };
+
+      const registrarCargadorSuelto = (e) => {
+          e.preventDefault();
+          const cant = parseInt(nuevoCargadorSuelto.cantidad) || 0;
+          if (cant <= 0) return alert('Ingresá al menos 1 cargador.');
+          const notaTrim = (nuevoCargadorSuelto.nota || 'Cargador suelto').trim();
+          const comiTotalUSD = cant * 5;
+          const fechaHoy = new Date().toLocaleDateString('es-AR');
+          const tsNow = Date.now();
+
+          const regCarg = {
+              id: tsNow,
+              fechaTimestamp: tsNow,
+              fecha: fechaHoy,
+              cantidad: 0,
+              esCargadorSuelto: true,
+              notaCargador: notaTrim,
+              modelo: '',
+              comisionUnitaria: 0,
+              totalComision: 0,
+              moneda: 'USD',
+              vendioCargador: true,
+              cantidadCargadores: cant,
+              comisionCargadorUSD: comiTotalUSD
+          };
+
+          const ventasAc = [regCarg, ...(db.ventas || [])];
+          let deudasCobrarAc = [...(db.deudasCobrar || [])];
+          const deudor = "Local / Negocio (Ventas)";
+          const motivoCarg = "Comisiones de Cargadores (Fijado en USD)";
+          const movCarg = {
+              id: tsNow + 2,
+              fecha: fechaHoy,
+              titulo: `${cant}x Cargador suelto (${notaTrim})`,
+              detalle: `Venta sin equipo • U$D 5 fijos por unidad`,
+              monto: comiTotalUSD,
+              moneda: 'USD',
+              tipo: 'cargo'
+          };
+          const idxCarg = deudasCobrarAc.findIndex(d => d.deudor === deudor && d.motivo === motivoCarg && d.moneda === 'USD');
+          if (idxCarg !== -1) {
+              deudasCobrarAc[idxCarg].monto = redondear(parseFloat(deudasCobrarAc[idxCarg].monto) + comiTotalUSD);
+              deudasCobrarAc[idxCarg].movimientos = [movCarg, ...(deudasCobrarAc[idxCarg].movimientos || [])];
+          } else {
+              deudasCobrarAc.unshift({ id: tsNow + 1, fechaTimestamp: tsNow, deudor, motivo: motivoCarg, monto: comiTotalUSD, moneda: 'USD', fecha: fechaHoy, movimientos: [movCarg] });
+          }
+
+          const log = generarLog('Registró Cargador Suelto', `Vendió ${cant}x cargador suelto (${notaTrim}). Sumó +U$D ${comiTotalUSD} USD a Cuentas a Cobrar.`, regCarg);
+          guardarEnNube({ ...db, ventas: ventasAc, deudasCobrar: deudasCobrarAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+          setNuevoCargadorSuelto({ cantidad: '1', nota: 'Cargador 20W USB-C' });
+          setMostrarCargadorSuelto(false);
+      };
+      
       const registrarVenta = (e) => {
           e.preventDefault();
           if (!nuevaVenta.modelo.trim()) return alert('Ingresá el modelo del equipo vendido.');
@@ -2183,9 +2238,10 @@
           const vOrig = (db.ventas || []).find(v => v.id === editandoVenta.id);
           if (!vOrig) return setEditandoVenta(null);
 
-          const esGrupal = !vOrig.modelo && !(editandoVenta.modelo || '').trim();
-          const nvaCant = esGrupal ? Math.max(1, parseInt(editandoVenta.cantidad) || 1) : 1;
-          const nvaComiUnit = parseFloat(editandoVenta.comisionUnitaria) || 0;
+          const esCargSuelto = !!vOrig.esCargadorSuelto;
+          const esGrupal = !esCargSuelto && !vOrig.modelo && !(editandoVenta.modelo || '').trim();
+          const nvaCant = esCargSuelto ? 0 : (esGrupal ? Math.max(1, parseInt(editandoVenta.cantidad) || 1) : 1);
+          const nvaComiUnit = esCargSuelto ? 0 : (parseFloat(editandoVenta.comisionUnitaria) || 0);
           const nvoTotalComi = nvaCant * nvaComiUnit;
           const nvaMon = editandoVenta.moneda || 'ARS';
           const nvoCarg = Math.max(0, parseInt(editandoVenta.cantidadCargadores) || 0);
@@ -2319,6 +2375,10 @@
               if (nuevaReparacion.clienteTelefono.length !== 10) return alert('El teléfono debe tener 10 números.');
           }
           const tsNow = Date.now();
+          const senaVal = nuevaReparacion.origen === 'cliente' ? (parseFloat(nuevaReparacion.sena) || 0) : 0;
+          const senaMon = nuevaReparacion.origen === 'cliente' ? (nuevaReparacion.senaMoneda || 'ARS') : 'ARS';
+          const senaMet = senaVal > 0 ? (nuevaReparacion.senaMetodo || 'Efectivo').trim() : '';
+
           const itemTaller = {
               id: tsNow, fechaTimestamp: tsNow, origen: nuevaReparacion.origen, gremio: nuevaReparacion.origen === 'gremio' ? nuevaReparacion.gremio.trim() : '',
               modelo: nuevaReparacion.modelo.trim(), imei: nuevaReparacion.imei.trim(),
@@ -2327,15 +2387,18 @@
               estadoVisual: nuevaReparacion.estadoVisual.trim(), falla: nuevaReparacion.falla.trim(),
               presupuesto: nuevaReparacion.origen === 'cliente' ? (parseFloat(nuevaReparacion.presupuesto) || null) : null,
               presupuestoMoneda: nuevaReparacion.origen === 'cliente' ? nuevaReparacion.presupuestoMoneda : 'ARS',
+              sena: senaVal,
+              senaMoneda: senaMon,
+              senaMetodo: senaMet,
               reparadoAntesIngreso: nuevaReparacion.origen === 'cliente' ? (nuevaReparacion.reparadoAntesIngreso || 'no') : '',
               detalleReparadoIngreso: nuevaReparacion.origen === 'cliente' && nuevaReparacion.reparadoAntesIngreso === 'si' ? (nuevaReparacion.detalleReparadoIngreso || '').trim() : ''
           };
           let historiaGremios = db.historiaGremios || ['iConnecture'];
           if (itemTaller.origen === 'gremio' && itemTaller.gremio) historiaGremios = [...new Set([itemTaller.gremio, ...historiaGremios])];
           const propietarioLog = itemTaller.origen === 'cliente' ? itemTaller.clienteNombre : itemTaller.gremio;
-          const log = generarLog('Ingresó a Taller', `Ingresó ${itemTaller.modelo} (${itemTaller.origen}: ${propietarioLog}).`, itemTaller);
+          const log = generarLog('Ingresó a Taller', `Ingresó ${itemTaller.modelo} (${itemTaller.origen}: ${propietarioLog})${senaVal > 0 ? ` • Seña: ${senaVal} ${senaMon} (${senaMet})` : ''}.`, itemTaller);
           guardarEnNube({ ...db, taller: [itemTaller, ...(db.taller || [])], historiaGremios, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
-          setNuevaReparacion({ origen: nuevaReparacion.origen, gremio: '', modelo: '', imei: '', clienteNombre: '', clienteTelefono: '', estadoVisual: '', falla: '', presupuesto: '', presupuestoMoneda: 'ARS', reparadoAntesIngreso: 'no', detalleReparadoIngreso: '' });
+          setNuevaReparacion({ origen: nuevaReparacion.origen, gremio: '', modelo: '', imei: '', clienteNombre: '', clienteTelefono: '', estadoVisual: '', falla: '', presupuesto: '', presupuestoMoneda: 'ARS', sena: '', senaMoneda: 'ARS', senaMetodo: 'Efectivo', reparadoAntesIngreso: 'no', detalleReparadoIngreso: '' });
           setMostrarInputGremioLibre(false);
       };
 
@@ -2376,6 +2439,19 @@
               lineas.push(`🔍 *Reparación previa declarada:* ${txtAnt}`);
           }
           if (presLinea) lineas.push(`💰 *Presupuesto estimado:* ${presLinea}`);
+          const senaNum = parseFloat(item.sena) || 0;
+          if (item.origen === 'cliente' && senaNum > 0) {
+              const monSena = item.senaMoneda || 'ARS';
+              const senaTxt = monSena === 'USD' ? `U$D ${redondear(senaNum).toLocaleString('es-AR')} USD` : `$ ${Math.round(senaNum).toLocaleString('es-AR')} ARS`;
+              lineas.push(`💵 *Seña recibida:* ${senaTxt}${item.senaMetodo ? ` (${item.senaMetodo})` : ''}`);
+              if (item.presupuesto) {
+                  const presUSD = aUSDBase(item.presupuesto, monPres, db.cotizacionDolar);
+                  const senaUSD = aUSDBase(senaNum, monSena, db.cotizacionDolar);
+                  const restUSD = Math.max(0, presUSD - senaUSD);
+                  const restTxt = monPres === 'USD' ? `U$D ${redondear(restUSD).toLocaleString('es-AR')} USD` : `$ ${Math.round(restUSD * db.cotizacionDolar).toLocaleString('es-AR')} ARS`;
+                  lineas.push(`🧾 *Saldo restante estimado al retirar:* ${restTxt}`);
+              }
+          }
           lineas.push(`━━━━━━━━━━━━━━━━━━`);
           lineas.push(`_Conservá este comprobante para retirar tu equipo._`);
 
@@ -2583,15 +2659,57 @@
           if (item.origen === 'cliente') {
               doc.setFillColor(245, 243, 255);
               doc.setDrawColor(196, 181, 253);
-              doc.roundedRect(15, y, 180, 15, 2.5, 2.5, 'FD');
+              doc.roundedRect(15, y, 180, 14, 2.5, 2.5, 'FD');
               doc.setFont('helvetica', 'bold');
               doc.setFontSize(9);
               doc.setTextColor(88, 28, 135);
-              doc.text('PRESUPUESTO ESTIMADO:', 20, y + 9.5);
-              doc.setFontSize(12);
+              doc.text('PRESUPUESTO ESTIMADO:', 20, y + 9);
+              doc.setFontSize(11.5);
               doc.setTextColor(46, 16, 101);
-              doc.text(presTexto, 190, y + 9.5, { align: 'right' });
-              y += 23;
+              doc.text(presTexto, 190, y + 9, { align: 'right' });
+              y += 18;
+
+              const senaNumPdf = parseFloat(item.sena) || 0;
+              if (senaNumPdf > 0) {
+                  const monSenaPdf = item.senaMoneda || 'ARS';
+                  const senaStrPdf = monSenaPdf === 'USD'
+                      ? `U$D ${redondear(senaNumPdf).toLocaleString('es-AR')} USD`
+                      : `$ ${Math.round(senaNumPdf).toLocaleString('es-AR')} ARS`;
+                  let restStrPdf = '';
+                  if (item.presupuesto) {
+                      const pUSD = aUSDBase(item.presupuesto, monPres, db.cotizacionDolar);
+                      const sUSD = aUSDBase(senaNumPdf, monSenaPdf, db.cotizacionDolar);
+                      const rUSD = Math.max(0, pUSD - sUSD);
+                      restStrPdf = monPres === 'USD'
+                          ? `U$D ${redondear(rUSD).toLocaleString('es-AR')} USD`
+                          : `$ ${Math.round(rUSD * db.cotizacionDolar).toLocaleString('es-AR')} ARS`;
+                  }
+                  const altoSena = restStrPdf ? 19 : 13;
+                  doc.setFillColor(236, 253, 245);
+                  doc.setDrawColor(110, 231, 183);
+                  doc.roundedRect(15, y, 180, altoSena, 2.5, 2.5, 'FD');
+                  doc.setFont('helvetica', 'bold');
+                  doc.setFontSize(8.8);
+                  doc.setTextColor(6, 95, 70);
+                  doc.text(`SEÑA RECIBIDA${item.senaMetodo ? ` (${item.senaMetodo.toUpperCase()})` : ''}:`, 20, y + 8);
+                  doc.setFontSize(11);
+                  doc.setTextColor(4, 120, 87);
+                  doc.text(senaStrPdf, 190, y + 8, { align: 'right' });
+
+                  if (restStrPdf) {
+                      doc.setFont('helvetica', 'normal');
+                      doc.setFontSize(8.3);
+                      doc.setTextColor(51, 65, 85);
+                      doc.text('SALDO RESTANTE ESTIMADO AL RETIRAR:', 20, y + 15);
+                      doc.setFont('helvetica', 'bold');
+                      doc.setFontSize(9.5);
+                      doc.setTextColor(15, 23, 42);
+                      doc.text(restStrPdf, 190, y + 15, { align: 'right' });
+                  }
+                  y += altoSena + 5;
+              } else {
+                  y += 4;
+              }
           }
 
           // CONDICIONES DE RECEPCIÓN
@@ -2967,6 +3085,25 @@
           const mUSD = aUSDBase(montoFin, nuevaReparacionFinalizada.monedaCobro, db.cotizacionDolar);
           const diasG = parseInt(nuevaReparacionFinalizada.diasGarantia !== undefined ? nuevaReparacionFinalizada.diasGarantia : 90);
 
+          const senaOrigNum = equipo.origen === 'cliente' ? (parseFloat(equipo.sena) || 0) : 0;
+          const senaOrigMon = equipo.senaMoneda || 'ARS';
+          const senaUSD = senaOrigNum > 0 ? aUSDBase(senaOrigNum, senaOrigMon, db.cotizacionDolar) : 0;
+          const senaAplicadaUSD = Math.min(mUSD, senaUSD);
+          const restanteInicialUSD = Math.max(0, mUSD - senaAplicadaUSD);
+          const cubiertoConSena = equipo.origen === 'cliente' && redondear(restanteInicialUSD) <= 0.05 && senaAplicadaUSD > 0;
+          const metodoSena = equipo.senaMetodo || 'Efectivo';
+          const fechaIngresoStr = new Date(equipo.fechaTimestamp || equipo.id).toLocaleDateString('es-AR');
+
+          const pagosIniciales = senaOrigNum > 0 ? [{
+              id: Date.now() - 1,
+              metodo: `Seña (${metodoSena})`,
+              monto: senaOrigNum,
+              moneda: senaOrigMon,
+              montoUSD: senaAplicadaUSD,
+              fecha: fechaIngresoStr,
+              esSena: true
+          }] : [];
+
           const regFin = {
               id: Date.now(), fechaTimestamp: Date.now(), fecha: new Date().toLocaleDateString(), equipoOriginal: equipo, 
               repuestoUsado: nomRep, repuestoProveedor: provRep, costoRepuestoUSD: costoRepUSD, repuestosDetalle,
@@ -2974,9 +3111,12 @@
               abiertoPreviamente: nuevaReparacionFinalizada.abiertoPreviamente,
               detalleAbiertoPreviamente: nuevaReparacionFinalizada.abiertoPreviamente === 'si' ? (nuevaReparacionFinalizada.detalleAbiertoPreviamente || '').trim() : '',
               montoCobradoOriginal: montoFin, monedaCobroOriginal: nuevaReparacionFinalizada.monedaCobro,
-              montoCobrado: mUSD, monedaCobro: 'USD', montoAdeudadoRestante: mUSD, 
-              estadoCobro: equipo.origen === 'cliente' ? 'pendiente' : 'enviado_cobrar', metodosPago: [], detallePagos: []
+              montoCobrado: mUSD, monedaCobro: 'USD', montoAdeudadoRestante: cubiertoConSena ? 0 : restanteInicialUSD, 
+              estadoCobro: equipo.origen === 'cliente' ? (cubiertoConSena ? 'cobrado' : 'pendiente') : 'enviado_cobrar',
+              metodosPago: senaOrigNum > 0 ? [`Seña (${metodoSena})`] : [],
+              detallePagos: pagosIniciales
           };
+
           const repsFin = [regFin, ...(db.reparacionesFin || [])];
           const tallerAc = (db.taller || []).filter(e => e.id !== equipo.id);
           let dbUpd = { taller: tallerAc, reparacionesFin: repsFin, stock: stockAc };
@@ -2994,12 +3134,44 @@
               dbUpd.deudasCobrar = deudasCb;
               log = generarLog('Finalizó Reparación Gremio', `Entregó ${equipo.modelo} (${diasG}d gtía). Sumó a Cobrar.`, regFin);
           } else {
-              log = generarLog('Finalizó Reparación Cliente', `Entregó ${equipo.modelo} a ${equipo.clienteNombre} (${diasG}d gtía). Queda Pendiente.`, regFin);
+              if (senaAplicadaUSD > 0) {
+                  const ganNetaTot = Math.max(0, mUSD - costoRepUSD);
+                  const propMiParte = mUSD > 0 ? ((costoRepUSD + (ganNetaTot / 2)) / mUSD) : 0;
+                  const miParteSenaUSD = senaAplicadaUSD * propMiParte;
+                  const ratioSena = mUSD > 0 ? (senaAplicadaUSD / mUSD) : 0;
+                  const repRecSenaUSD = costoRepUSD * ratioSena;
+                  const gna50SenaUSD = (ganNetaTot / 2) * ratioSena;
+
+                  const movSena = {
+                      id: Date.now() + 2,
+                      fecha: new Date().toLocaleDateString('es-AR'),
+                      titulo: `${equipo.modelo} (${equipo.clienteNombre}) [Seña]`,
+                      detalle: `IMEI: ${equipo.imei} • Seña ${senaOrigNum} ${senaOrigMon} (${metodoSena}) • ${nomRep ? `Rep (${nomRep}): ${formatDinero(convertirParaMostrar(repRecSenaUSD, 'USD'))} + 50% Gna: ${formatDinero(convertirParaMostrar(gna50SenaUSD, 'USD'))}` : '50% Mano de Obra'}`,
+                      montoUSD: miParteSenaUSD,
+                      monto: miParteSenaUSD,
+                      moneda: 'USD',
+                      costoRepuestoUSD: redondear(repRecSenaUSD),
+                      gananciaNetaUSD: redondear(gna50SenaUSD),
+                      tipo: 'cargo'
+                  };
+
+                  let dCobrar = [...(db.deudasCobrar || [])];
+                  const deud = "Local / Negocio (Taller)";
+                  const mot = "Comisiones de Reparación 50%";
+                  const idxC = dCobrar.findIndex(d => d.deudor === deud && d.motivo === mot);
+                  if (idxC !== -1) {
+                      dCobrar[idxC].monto = (parseFloat(dCobrar[idxC].monto) + miParteSenaUSD).toFixed(4);
+                      dCobrar[idxC].movimientos = [movSena, ...(dCobrar[idxC].movimientos || [])];
+                  } else {
+                      dCobrar.unshift({ id: Date.now() + 1, fechaTimestamp: Date.now(), deudor: deud, motivo: mot, monto: miParteSenaUSD.toFixed(4), moneda: 'USD', fecha: new Date().toLocaleDateString('es-AR'), movimientos: [movSena] });
+                  }
+                  dbUpd.deudasCobrar = dCobrar;
+              }
+              log = generarLog('Finalizó Reparación Cliente', `Entregó ${equipo.modelo} a ${equipo.clienteNombre} (${diasG}d gtía).${senaOrigNum > 0 ? ` Se descontó seña de ${senaOrigNum} ${senaOrigMon}.` : ' Queda Pendiente.'}`, regFin);
           }
           guardarEnNube({ ...db, ...dbUpd, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
           setNuevaReparacionFinalizada({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '' });
       };
-
       const cobrarReparacionClienteParcial = (e, item) => {
           e.preventDefault();
           if (!panelCobroReparacion.metodoPago || !panelCobroReparacion.montoCobro) return alert('Completá método y monto.');
@@ -3624,7 +3796,7 @@
               if (ts >= desdeTs && ts <= hastaTs) {
                   const comiCargUSD = obtenerCantCargadoresVenta(v) * 5;
                   ganVentasUSD += aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + comiCargUSD;
-                  const cantV = parseInt(v.cantidad) || 1;
+                  const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
                   cantEquiposVendidos += cantV;
                   const mKey = obtenerMesKeyVenta(v);
                   eqPorMesPeriodo[mKey] = (eqPorMesPeriodo[mKey] || 0) + cantV;
@@ -3762,7 +3934,7 @@
       let tVtasHistUSD = 0; let tVtasMesUSD = 0; let tVtasSemUSD = 0; let tEqVend = 0; let tEqMesActual = 0; let tCargVend = 0;
       const eqPorMesGlobal = {};
       (db.ventas || []).forEach(item => {
-          const cantV = parseInt(item.cantidad) || 1;
+          const cantV = item.esCargadorSuelto ? 0 : (parseInt(item.cantidad) || 1);
           const cargV = obtenerCantCargadoresVenta(item);
           const baseUSD = item.moneda === 'USD' ? parseFloat(item.totalComision) : parseFloat(item.totalComision) / db.cotizacionDolar;
           const usd = baseUSD + (cargV * 5);
@@ -4959,12 +5131,40 @@
                         <h3 className="text-sm font-bold text-white">Registrar Venta de Equipo</h3>
                         <p className="text-[11px] text-slate-400">Cargá los datos del equipo vendido y si incluiste cargador (+U$D 5 fijos).</p>
                       </div>
-                      <button type="button" onClick={() => setMostrarVentaFantasma(!mostrarVentaFantasma)} className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${mostrarVentaFantasma ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-950 text-purple-300 border-purple-500/40 hover:bg-slate-800'}`}>
-                        <i className={`fa-solid ${mostrarVentaFantasma ? 'fa-chevron-up' : 'fa-ghost'}`}></i>
-                        {mostrarVentaFantasma ? 'Ocultar Ajuste' : '👻 Cargar Ventas Previas (Solo contador)'}
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => { setMostrarCargadorSuelto(!mostrarCargadorSuelto); setMostrarVentaFantasma(false); }} className={`px-3 py-1.5 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${mostrarCargadorSuelto ? 'bg-amber-600 text-white border-amber-400 shadow' : 'bg-slate-950 text-amber-300 border-amber-500/50 hover:bg-slate-800'}`}>
+                          <i className={`fa-solid ${mostrarCargadorSuelto ? 'fa-chevron-up' : 'fa-plug-circle-bolt'}`}></i>
+                          {mostrarCargadorSuelto ? 'Ocultar' : '⚡ Cargador Suelto (+U$D 5)'}
+                        </button>
+                        <button type="button" onClick={() => { setMostrarVentaFantasma(!mostrarVentaFantasma); setMostrarCargadorSuelto(false); }} className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${mostrarVentaFantasma ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-950 text-purple-300 border-purple-500/40 hover:bg-slate-800'}`}>
+                          <i className={`fa-solid ${mostrarVentaFantasma ? 'fa-chevron-up' : 'fa-ghost'}`}></i>
+                          {mostrarVentaFantasma ? 'Ocultar Ajuste' : '👻 Ventas Previas'}
+                        </button>
+                      </div>
                     </div>
 
+                    {mostrarCargadorSuelto && (
+                      <form onSubmit={registrarCargadorSuelto} className="bg-amber-950/25 border-2 border-amber-500/50 rounded-xl p-3.5 space-y-3 fade-in">
+                        <div>
+                          <h4 className="text-xs font-black text-amber-300 uppercase"><i className="fa-solid fa-plug-circle-bolt mr-1.5"></i>Registrar Venta de Cargador Suelto (Sin equipo)</h4>
+                          <p className="text-[11px] text-slate-400">Suma <strong className="text-amber-300">U$D 5,00 USD</strong> por unidad directo a Cuentas a Cobrar (no modifica el contador mensual de iPhones).</p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="sm:col-span-3">
+                            <label className="text-[10px] font-bold text-amber-300 uppercase block mb-1">Cantidad</label>
+                            <input type="number" min="1" required value={nuevoCargadorSuelto.cantidad} onChange={e => setNuevoCargadorSuelto({...nuevoCargadorSuelto, cantidad: e.target.value})} className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-center text-xs" />
+                          </div>
+                          <div className="sm:col-span-6">
+                            <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Detalle / Tipo (Opcional)</label>
+                            <input type="text" placeholder="Ej: Cargador 20W USB-C / Cable" value={nuevoCargadorSuelto.nota} onChange={e => setNuevoCargadorSuelto({...nuevoCargadorSuelto, nota: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs" />
+                          </div>
+                          <button type="submit" className="sm:col-span-3 bg-amber-600 hover:bg-amber-500 text-white font-black py-2 px-3 rounded-xl text-xs transition h-[36px] shadow">
+                            Sumar +U$D {(parseInt(nuevoCargadorSuelto.cantidad) || 0) * 5}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                    
                     {mostrarVentaFantasma && (
                       <form onSubmit={registrarVentasFantasma} className="bg-purple-950/25 border-2 border-purple-500/40 rounded-xl p-3.5 space-y-3 fade-in">
                         <div>
@@ -5077,7 +5277,7 @@
                         ventasVisibles.forEach(v => {
                           const fKey = (v.fecha || new Date(v.fechaTimestamp || v.id).toLocaleDateString('es-AR')).trim();
                           const tsRef = v.fechaTimestamp || v.id || 0;
-                          const cantV = parseInt(v.cantidad) || 1;
+                          const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
                           const cargV = obtenerCantCargadoresVenta(v);
                           const comiTotalUSD = aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + (cargV * 5);
 
@@ -5150,7 +5350,11 @@
                                             </>
                                           ) : (
                                             <div className="flex items-center gap-2 flex-wrap">
-                                              {item.esFantasma ? (
+                                              {item.esCargadorSuelto ? (
+                                                <p className="font-bold text-amber-300">
+                                                  <i className="fa-solid fa-plug-circle-bolt mr-1.5"></i>Venta suelta: <span className="text-white">{item.notaCargador || 'Cargador'}</span> <span className="text-[10px] text-slate-400 font-normal">(Sin equipo)</span>
+                                                </p>
+                                              ) : item.esFantasma ? (
                                                 <p className="font-bold text-purple-300">
                                                   <i className="fa-solid fa-ghost mr-1.5"></i>{item.notaFantasma || 'Ventas previas al sistema'}: <span className="text-white font-mono">+{item.cantidad} eq.</span> <span className="text-[10px] text-slate-400 font-normal">(Solo contador)</span>
                                                 </p>
@@ -5287,6 +5491,20 @@
                                     </div>
                                 </div>
                             )}
+                          {nuevaReparacion.origen === 'cliente' && (
+                                <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-lg p-2.5 space-y-2">
+                                    <label className="text-[10px] font-bold text-emerald-400 uppercase block">Seña dejada por el cliente (Opcional)</label>
+                                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                        <div className="sm:col-span-7 flex">
+                                            <input type="number" step="any" placeholder="Vacío = Sin seña" value={nuevaReparacion.sena || ''} onChange={e => setNuevaReparacion({...nuevaReparacion, sena: e.target.value})} className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-l-lg px-2.5 py-1.5 text-emerald-300 font-mono text-xs" />
+                                            <select value={nuevaReparacion.senaMoneda || 'ARS'} onChange={e => setNuevaReparacion({...nuevaReparacion, senaMoneda: e.target.value})} className="bg-slate-900 border border-slate-700 border-l-0 rounded-r-lg px-2 py-1.5 text-white text-xs font-bold"><option value="ARS">ARS</option><option value="USD">USD</option></select>
+                                        </div>
+                                        <select value={nuevaReparacion.senaMetodo || 'Efectivo'} onChange={e => setNuevaReparacion({...nuevaReparacion, senaMetodo: e.target.value})} className="sm:col-span-5 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-xs font-bold">
+                                            {(db.historiaMetodosPago || ['Efectivo', 'Transferencia']).map(m => <option key={m} value={m}>{m}</option>)}
+                                        </select>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                         <button type="submit" className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2.5 rounded-xl transition text-xs shadow-md">Ingresar Equipo</button>
                       </form>
@@ -5341,6 +5559,12 @@
                                                 {item.origen === 'cliente' && (
                                                     <div className="pt-1.5 border-t border-slate-800">
                                                       {item.presupuesto ? <p className="text-emerald-400 font-mono text-xs">Presupuesto: {formatDinero(convertirParaMostrar(item.presupuesto, item.presupuestoMoneda || 'ARS'))}</p> : <p className="text-amber-400 font-mono text-xs">Presupuesto: A confirmar</p>}
+                                                      {parseFloat(item.sena) > 0 && (
+                                                        <p className="text-cyan-300 font-mono text-xs mt-1 font-bold">
+                                                          <i className="fa-solid fa-hand-holding-dollar mr-1 text-emerald-400"></i>
+                                                          Seña recibida: {formatDinero(convertirParaMostrar(item.sena, item.senaMoneda || 'ARS'))}{item.senaMetodo ? ` (${item.senaMetodo})` : ''}
+                                                        </p>
+                                                      )}
                                                     </div>
                                                 )}
                                             </div>
@@ -5360,7 +5584,7 @@
                                                 <i className="fa-solid fa-file-pdf text-rose-400"></i>
                                                 <span>PDF</span>
                                               </button>
-                                              <button onClick={() => setEditandoTaller({ ...item, presupuesto: item.presupuesto || '', presupuestoMoneda: item.presupuestoMoneda || 'ARS', estadoTaller: item.estadoTaller || 'En revisión' })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-8 h-8 rounded-lg transition-colors text-xs" title="Editar equipo"><i className="fa-solid fa-pen"></i></button>
+                                              <button onClick={() => setEditandoTaller({ ...item, presupuesto: item.presupuesto || '', presupuestoMoneda: item.presupuestoMoneda || 'ARS', sena: item.sena || '', senaMoneda: item.senaMoneda || 'ARS', senaMetodo: item.senaMetodo || 'Efectivo', estadoTaller: item.estadoTaller || 'En revisión' })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-8 h-8 rounded-lg transition-colors text-xs" title="Editar equipo"><i className="fa-solid fa-pen"></i></button>
                                               <button onClick={() => eliminarEquipoTaller(item)} className="bg-slate-800 hover:bg-rose-900 text-slate-400 hover:text-rose-400 w-8 h-8 rounded-lg transition-colors text-xs" title="Eliminar"><i className="fa-solid fa-trash"></i></button>
                                             </div>
                                         </div>
@@ -7426,7 +7650,7 @@
                     // Ritmo de ahorro real del mes en curso (o promedio de la curva si hay varios meses)
                     const inicioMesActualTs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
                     let ganMesRealUSD = 0;
-                    const eqMesCalc = (db.ventas || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesActualKey ? acc + (parseInt(v.cantidad) || 1) : acc, 0);
+                    const eqMesCalc = (db.ventas || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesActualKey ? acc + (v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1)) : acc, 0);
                     (db.ventas || []).forEach(v => {
                       if (obtenerMesKeyVenta(v) === mesActualKey) {
                         ganMesRealUSD += aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + (obtenerCantCargadoresVenta(v) * 5);
@@ -9712,6 +9936,9 @@
                   estadoVisual: editandoTaller.estadoVisual.trim(),
                   presupuesto: editandoTaller.origen === 'cliente' ? (parseFloat(editandoTaller.presupuesto) || null) : null,
                   presupuestoMoneda: editandoTaller.presupuestoMoneda || 'ARS',
+                  sena: editandoTaller.origen === 'cliente' ? (parseFloat(editandoTaller.sena) || 0) : 0,
+                  senaMoneda: editandoTaller.origen === 'cliente' ? (editandoTaller.senaMoneda || 'ARS') : 'ARS',
+                  senaMetodo: editandoTaller.origen === 'cliente' && (parseFloat(editandoTaller.sena) || 0) > 0 ? (editandoTaller.senaMetodo || 'Efectivo') : '',
                   reparadoAntesIngreso: editandoTaller.origen === 'cliente' ? (editandoTaller.reparadoAntesIngreso || 'no') : '',
                   detalleReparadoIngreso: editandoTaller.origen === 'cliente' && editandoTaller.reparadoAntesIngreso === 'si' ? (editandoTaller.detalleReparadoIngreso || '').trim() : '',
                   estadoTaller: editandoTaller.estadoTaller || 'En revisión'
@@ -9797,6 +10024,20 @@
                     )}
                   </div>
                 </div>
+                {editandoTaller.origen === 'cliente' && (
+                    <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-xl p-2.5 space-y-2">
+                      <label className="text-emerald-400 font-bold block">Seña recibida (Opcional)</label>
+                      <div className="grid grid-cols-12 gap-2">
+                        <div className="col-span-7 flex">
+                          <input type="number" step="any" placeholder="0 = Sin seña" value={editandoTaller.sena || ''} onChange={e => setEditandoTaller({...editandoTaller, sena: e.target.value})} className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-l-lg px-2.5 py-1.5 text-emerald-300 font-mono" />
+                          <select value={editandoTaller.senaMoneda || 'ARS'} onChange={e => setEditandoTaller({...editandoTaller, senaMoneda: e.target.value})} className="bg-slate-950 border border-slate-700 border-l-0 rounded-r-lg px-2 text-white font-bold"><option value="ARS">ARS</option><option value="USD">USD</option></select>
+                        </div>
+                        <select value={editandoTaller.senaMetodo || 'Efectivo'} onChange={e => setEditandoTaller({...editandoTaller, senaMetodo: e.target.value})} className="col-span-5 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-bold">
+                          {(db.historiaMetodosPago || ['Efectivo', 'Transferencia']).map(m => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 <div className="flex gap-2 pt-2">
                   <button type="submit" className="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2.5 rounded-xl transition text-xs">Guardar Cambios</button>
                   <button type="button" onClick={() => setEditandoTaller(null)} className="bg-slate-800 text-white font-bold px-4 py-2.5 rounded-xl transition text-xs">Cancelar</button>
