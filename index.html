@@ -86,6 +86,7 @@
         activos: [], gastosFijos: [], gastosPuntuales: [], 
         deudas: [], deudasPagadas: [], deudasCobrar: [], 
         historialPatrimonio: [],
+        configComercial: null,
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
         historiaConceptos: [], historiaStock: [], historiaGremios: ['iConnecture'], 
         historiaMetodosPago: ['Efectivo', 'Transferencia'], historiaProveedores: ['Proveedor Principal'],
@@ -246,6 +247,10 @@
       
       const [editandoActivo, setEditandoActivo] = useState(null);
       const [liquidandoActivo, setLiquidandoActivo] = useState(null);
+      const [arqueoAbierto, setArqueoAbierto] = useState(false);
+      const [arqueoSaldos, setArqueoSaldos] = useState({});
+      const [configGuardadaOk, setConfigGuardadaOk] = useState('');
+      const ultimaConfigAplicadaRef = useRef('');
       const [mostrarPanelLiqGlobal, setMostrarPanelLiqGlobal] = useState(false);
       const [cuentasLiqGlobal, setCuentasLiqGlobal] = useState(null);
       const [editandoFijo, setEditandoFijo] = useState(null);
@@ -288,6 +293,7 @@
         deudas: Array.isArray(payload.deudas) ? payload.deudas.filter(Boolean) : [],
         deudasPagadas: Array.isArray(payload.deudasPagadas) ? payload.deudasPagadas.filter(Boolean) : [],
         historialPatrimonio: Array.isArray(payload.historialPatrimonio) ? payload.historialPatrimonio.filter(Boolean) : [],
+        configComercial: payload.configComercial && typeof payload.configComercial === 'object' ? payload.configComercial : null,
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
         stock: Array.isArray(payload.stock) ? payload.stock.filter(Boolean).map(s => {
             if (s.moneda === 'ARS') {
@@ -566,6 +572,7 @@
               deudas: Array.isArray(d.deudas) ? d.deudas.filter(Boolean) : [],
               deudasPagadas: Array.isArray(d.deudasPagadas) ? d.deudasPagadas.filter(Boolean) : [],
               historialPatrimonio: Array.isArray(d.historialPatrimonio) ? d.historialPatrimonio.filter(Boolean) : [],
+              configComercial: d.configComercial && typeof d.configComercial === 'object' ? d.configComercial : null,
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
               stock: Array.isArray(d.stock) ? d.stock.filter(Boolean) : [],
               ventas: Array.isArray(d.ventas) ? d.ventas.filter(Boolean) : [],
@@ -768,6 +775,127 @@
           setNuevaTransferencia({ origenId: '', destinoId: '', monto: '', moneda: 'ARS' });
       };
 
+      useEffect(() => {
+        const cfg = db.configComercial;
+        if (!cfg || typeof cfg !== 'object') return;
+        const firma = JSON.stringify(cfg);
+        if (firma === ultimaConfigAplicadaRef.current) return;
+        ultimaConfigAplicadaRef.current = firma;
+
+        if (cfg.cuotas) {
+          setCalcCuotas(prev => ({
+            ...prev,
+            extraDolar: cfg.cuotas.extraDolar !== undefined ? String(cfg.cuotas.extraDolar) : prev.extraDolar,
+            redondeo: cfg.cuotas.redondeo !== undefined ? String(cfg.cuotas.redondeo) : prev.redondeo,
+            planes: Array.isArray(cfg.cuotas.planes) && cfg.cuotas.planes.length > 0 ? cfg.cuotas.planes : prev.planes
+          }));
+        }
+        if (cfg.baterias) {
+          setCotizador(prev => ({
+            ...prev,
+            modoCalculo: cfg.baterias.modoCalculo || prev.modoCalculo,
+            gananciaObjetivoUSD: cfg.baterias.gananciaObjetivoUSD !== undefined ? String(cfg.baterias.gananciaObjetivoUSD) : prev.gananciaObjetivoUSD,
+            escalonUSD: cfg.baterias.escalonUSD !== undefined ? String(cfg.baterias.escalonUSD) : prev.escalonUSD,
+            multGremio: cfg.baterias.multGremio !== undefined ? String(cfg.baterias.multGremio) : prev.multGremio,
+            baseGremioUSD: cfg.baterias.baseGremioUSD !== undefined ? String(cfg.baterias.baseGremioUSD) : prev.baseGremioUSD,
+            redondeoARS: cfg.baterias.redondeoARS !== undefined ? String(cfg.baterias.redondeoARS) : prev.redondeoARS,
+            preciosManualesARS: cfg.baterias.preciosManualesARS && typeof cfg.baterias.preciosManualesARS === 'object' ? cfg.baterias.preciosManualesARS : prev.preciosManualesARS
+          }));
+        }
+      }, [db.configComercial]);
+
+      const guardarConfigComercialNube = async (seccion) => {
+        const cfgActual = db.configComercial && typeof db.configComercial === 'object' ? db.configComercial : {};
+        const nuevaCfg = { ...cfgActual };
+        let textoLog = '';
+
+        if (seccion === 'cuotas') {
+          nuevaCfg.cuotas = {
+            extraDolar: String(calcCuotas.extraDolar ?? '100'),
+            redondeo: String(calcCuotas.redondeo ?? '100'),
+            planes: (calcCuotas.planes || []).map(p => ({
+              cuotas: parseInt(p.cuotas),
+              recargo: parseFloat(p.recargo) || 0,
+              activo: !!p.activo
+            }))
+          };
+          const resumenPlanes = nuevaCfg.cuotas.planes.filter(p => p.activo).map(p => `${p.cuotas}c:+${p.recargo}%`).join(', ');
+          textoLog = `Guardó tasas Posnet en la nube (Extra dólar: +$${nuevaCfg.cuotas.extraDolar} • ${resumenPlanes}).`;
+        } else {
+          nuevaCfg.baterias = {
+            modoCalculo: cotizador.modoCalculo || 'escalera',
+            gananciaObjetivoUSD: String(cotizador.gananciaObjetivoUSD ?? '19'),
+            escalonUSD: String(cotizador.escalonUSD ?? '3.5'),
+            multGremio: String(cotizador.multGremio ?? '2.5'),
+            baseGremioUSD: String(cotizador.baseGremioUSD ?? '10'),
+            redondeoARS: String(cotizador.redondeoARS ?? '1000'),
+            preciosManualesARS: cotizador.preciosManualesARS || {}
+          };
+          const cantManuales = Object.values(nuevaCfg.baterias.preciosManualesARS).filter(v => v !== '' && v !== undefined).length;
+          textoLog = `Guardó config de Baterías en la nube (Modo: ${nuevaCfg.baterias.modoCalculo} • Base: +${nuevaCfg.baterias.gananciaObjetivoUSD} USD • ${cantManuales} precios manuales).`;
+        }
+
+        const log = generarLog('Actualizó Config Comercial', textoLog);
+        const ok = await guardarEnNube({ ...db, configComercial: nuevaCfg, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        if (ok) {
+          setConfigGuardadaOk(seccion);
+          setTimeout(() => setConfigGuardadaOk(prev => (prev === seccion ? '' : prev)), 2500);
+        }
+      };
+
+      const abrirArqueoBilleteras = () => {
+        if (billeterasDisponibles.length === 0) return alert('No tenés billeteras líquidas cargadas para cuadrar.');
+        const mapaInicial = {};
+        billeterasDisponibles.forEach(w => {
+          mapaInicial[w.id] = String(w.monto);
+        });
+        setArqueoSaldos(mapaInicial);
+        setArqueoAbierto(true);
+      };
+
+      const procesarArqueoBilleteras = async (e) => {
+        e.preventDefault();
+        const cambios = [];
+        const activosAc = (db.activos || []).map(a => {
+          if (a.tipo === 'activo') return a;
+          const rawVal = arqueoSaldos[a.id];
+          if (rawVal === undefined || rawVal === '') return a;
+          const nvoSaldo = parseFloat(rawVal);
+          const antSaldo = parseFloat(a.monto) || 0;
+          if (isNaN(nvoSaldo) || nvoSaldo < 0) return a;
+          const diff = redondear(nvoSaldo - antSaldo);
+          if (Math.abs(diff) >= 0.01) {
+            cambios.push({
+              nombre: a.nombre,
+              moneda: a.moneda,
+              anterior: antSaldo,
+              nuevo: nvoSaldo,
+              diff
+            });
+            return { ...a, monto: nvoSaldo.toFixed(2) };
+          }
+          return a;
+        });
+
+        if (cambios.length === 0) {
+          setArqueoAbierto(false);
+          return alert('Todas las billeteras ya coincidían exacto. No hubo cambios.');
+        }
+
+        const resumenTexto = cambios.map(c =>
+          `• ${c.nombre}: ${c.anterior.toLocaleString('es-AR')} → ${c.nuevo.toLocaleString('es-AR')} ${c.moneda} (${c.diff > 0 ? '+' : ''}${c.diff.toLocaleString('es-AR')})`
+        ).join('\n');
+
+        if (!window.confirm(`¿Confirmás cuadrar ${cambios.length} ${cambios.length === 1 ? 'billetera' : 'billeteras'}?\n\n${resumenTexto}`)) return;
+
+        const detalleLog = cambios.map(c =>
+          `${c.nombre}: ${c.anterior} → ${c.nuevo} ${c.moneda} (${c.diff > 0 ? '+' : ''}${c.diff})`
+        ).join(' | ');
+        const log = generarLog('Arqueo de Caja (Cuadrar)', `Ajustó ${cambios.length} billetera(s): ${detalleLog}.`);
+        const ok = await guardarEnNube({ ...db, activos: activosAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        if (ok) setArqueoAbierto(false);
+      };
+      
       const procesarLiquidacionActivo = (e) => {
         e.preventDefault();
         if (!liquidandoActivo) return;
@@ -4671,8 +4799,13 @@
                   </div>
 
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
-                    <div className="border-b border-slate-800 pb-2.5">
+                    <div className="border-b border-slate-800 pb-2.5 flex flex-wrap justify-between items-center gap-2">
                       <h3 className="text-sm font-bold text-white"><i className="fa-solid fa-wallet text-blue-400 mr-2"></i>Gestión de Cuentas y Activos</h3>
+                      {billeterasDisponibles.length > 0 && (
+                        <button type="button" onClick={abrirArqueoBilleteras} className="bg-emerald-950/70 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm">
+                          <i className="fa-solid fa-scale-balanced"></i> Cuadrar Billeteras (Arqueo)
+                        </button>
+                      )}
                     </div>
                     <form onSubmit={agregarActivo} className="bg-slate-950 p-3 rounded-xl border border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                       <select value={nuevoActivo.tipo} onChange={e => setNuevoActivo({...nuevoActivo, tipo: e.target.value})} className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white text-xs font-bold focus:outline-none focus:border-blue-500"><option value="billetera">Líquido</option><option value="activo">Físico</option></select>
@@ -8284,6 +8417,17 @@
                           <p className="text-[11px] text-slate-400">Calculá cuotas desde el precio, usá <strong>Inversa</strong> o pegá una lista masiva.</p>
                         </div>
                         <div className="flex items-center gap-2 flex-wrap">
+                          {(() => {
+                            const cfgC = db.configComercial?.cuotas;
+                            const planesLimpios = (calcCuotas.planes || []).map(p => ({ cuotas: parseInt(p.cuotas), recargo: parseFloat(p.recargo) || 0, activo: !!p.activo }));
+                            const hayCambios = !cfgC || String(cfgC.extraDolar) !== String(calcCuotas.extraDolar) || String(cfgC.redondeo) !== String(calcCuotas.redondeo) || JSON.stringify(cfgC.planes) !== JSON.stringify(planesLimpios);
+                            return (
+                              <button type="button" onClick={() => guardarConfigComercialNube('cuotas')} className={`px-3 py-2 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${configGuardadaOk === 'cuotas' ? 'bg-emerald-600 text-white border-emerald-400' : hayCambios ? 'bg-emerald-950/80 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-400 animate-pulse' : 'bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-white border-slate-700'}`} title="Guardar recargos, planes activos y dólar extra en Supabase">
+                                <i className={`fa-solid ${configGuardadaOk === 'cuotas' ? 'fa-check' : 'fa-cloud-arrow-up'}`}></i>
+                                {configGuardadaOk === 'cuotas' ? '¡Tasas Guardadas!' : (hayCambios ? 'Guardar Tasas' : 'Tasas en Nube')}
+                              </button>
+                            );
+                          })()}
                           <button type="button" onClick={() => setCalcCuotas({...calcCuotas, modoInverso: !calcCuotas.modoInverso, mostrarMasivo: false})} className={`px-3 py-2 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${calcCuotas.modoInverso ? 'bg-amber-600 text-white border-amber-400 shadow-md' : 'bg-slate-950 text-amber-300 border-amber-500/50 hover:bg-slate-800'}`}>
                             <i className="fa-solid fa-repeat"></i>
                             {calcCuotas.modoInverso ? 'Volver a Precio Base' : '🔄 Inversa (Por Cuota)'}
@@ -8983,13 +9127,25 @@
                               <h4 className="text-sm font-black text-cyan-400 uppercase tracking-wider"><i className="fa-solid fa-stairs mr-1.5"></i>Lista de Precios en Escalera y Cotizador 50/50</h4>
                               <p className="text-[11px] text-slate-400">Calculado directo sobre tu costo real en Stock con compatibilidad automática 13 Pro / 14 Pro.</p>
                             </div>
-                            <div className="bg-slate-950 p-1 rounded-xl border border-slate-800 flex w-full sm:w-auto">
-                              <button type="button" onClick={() => setCotizador({...cotizador, modoVista: 'lista'})} className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-black transition ${cotizador.modoVista === 'lista' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
-                                📋 Lista en Escalera ({modelosParaLista.length})
-                              </button>
-                              <button type="button" onClick={() => setCotizador({...cotizador, modoVista: 'individual'})} className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-black transition ${cotizador.modoVista === 'individual' ? 'bg-cyan-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
-                                🧮 Cotizar 1 Equipo
-                              </button>
+                            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                              {(() => {
+                                const cfgB = db.configComercial?.baterias;
+                                const hayCambiosB = !cfgB || cfgB.modoCalculo !== cotizador.modoCalculo || String(cfgB.gananciaObjetivoUSD) !== String(cotizador.gananciaObjetivoUSD) || String(cfgB.escalonUSD) !== String(cotizador.escalonUSD) || String(cfgB.multGremio) !== String(cotizador.multGremio) || String(cfgB.redondeoARS) !== String(cotizador.redondeoARS) || JSON.stringify(cfgB.preciosManualesARS || {}) !== JSON.stringify(cotizador.preciosManualesARS || {});
+                                return (
+                                  <button type="button" onClick={() => guardarConfigComercialNube('baterias')} className={`px-3 py-1.5 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${configGuardadaOk === 'baterias' ? 'bg-emerald-600 text-white border-emerald-400' : hayCambiosB ? 'bg-emerald-950/80 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-400 animate-pulse' : 'bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-white border-slate-700'}`} title="Guardar modo, ganancia y precios manuales de baterías en Supabase">
+                                    <i className={`fa-solid ${configGuardadaOk === 'baterias' ? 'fa-check' : 'fa-cloud-arrow-up'}`}></i>
+                                    {configGuardadaOk === 'baterias' ? '¡Precios Guardados!' : (hayCambiosB ? 'Guardar en Nube' : 'En Nube')}
+                                  </button>
+                                );
+                              })()}
+                              <div className="bg-slate-950 p-1 rounded-xl border border-slate-800 flex flex-1 sm:flex-initial">
+                                <button type="button" onClick={() => setCotizador({...cotizador, modoVista: 'lista'})} className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-black transition ${cotizador.modoVista === 'lista' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
+                                  📋 Escalera ({modelosParaLista.length})
+                                </button>
+                                <button type="button" onClick={() => setCotizador({...cotizador, modoVista: 'individual'})} className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-black transition ${cotizador.modoVista === 'individual' ? 'bg-cyan-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
+                                  🧮 1 Equipo
+                                </button>
+                              </div>
                             </div>
                           </div>
 
@@ -9484,6 +9640,78 @@
             </div>
           )}
 
+          {arqueoAbierto && (() => {
+            const listaEval = billeterasDisponibles.map(w => {
+              const ant = parseFloat(w.monto) || 0;
+              const raw = arqueoSaldos[w.id];
+              const nvo = raw === '' || raw === undefined ? ant : (parseFloat(raw) || 0);
+              const diff = redondear(nvo - ant);
+              const diffUSD = aUSDBase(diff, w.moneda, db.cotizacionDolar);
+              return { ...w, ant, nvo, diff, diffUSD, cambio: Math.abs(diff) >= 0.01 };
+            });
+            const cantCambios = listaEval.filter(w => w.cambio).length;
+            const totalDiffUSD = redondear(listaEval.reduce((acc, w) => acc + w.diffUSD, 0));
+
+            return (
+              <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-4 z-50 fade-in">
+                <form onSubmit={procesarArqueoBilleteras} className="bg-slate-900 border-2 border-emerald-500/50 rounded-2xl p-5 max-w-lg w-full space-y-4 shadow-2xl max-h-[90vh] flex flex-col">
+                  <div className="border-b border-slate-800 pb-2.5 flex justify-between items-start gap-2">
+                    <div>
+                      <h3 className="font-black text-white text-base flex items-center gap-2">
+                        <i className="fa-solid fa-scale-balanced text-emerald-400"></i> Arqueo Rápido (Cuadrar Billeteras)
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">Escribí el saldo real que ves hoy en cada billetera. Solo se ajustan las que modifiques.</p>
+                    </div>
+                    <button type="button" onClick={() => setArqueoAbierto(false)} className="bg-slate-800 hover:bg-slate-700 text-slate-300 w-7 h-7 rounded-lg text-xs shrink-0"><i className="fa-solid fa-xmark"></i></button>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 hide-scrollbar">
+                    {listaEval.map(w => (
+                      <div key={w.id} className={`bg-slate-950 border rounded-xl p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5 transition ${w.cambio ? (w.diff > 0 ? 'border-emerald-500/60' : 'border-rose-500/60') : 'border-slate-800'}`}>
+                        <div className="min-w-0">
+                          <p className="font-black text-white text-xs sm:text-sm truncate">{w.nombre}</p>
+                          <p className="text-[10px] text-slate-500 font-mono">Sistema hoy: {w.ant.toLocaleString('es-AR')} {w.moneda}</p>
+                        </div>
+
+                        <div className="flex items-center gap-2 w-full sm:w-auto">
+                          <div className="flex flex-1 sm:w-40 items-center bg-slate-900 border border-slate-700 focus-within:border-emerald-500 rounded-xl px-2.5 py-1.5">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={arqueoSaldos[w.id] !== undefined ? arqueoSaldos[w.id] : ''}
+                              onChange={e => setArqueoSaldos({ ...arqueoSaldos, [w.id]: e.target.value })}
+                              className="w-full min-w-0 bg-transparent text-white font-mono font-black text-xs text-right focus:outline-none"
+                            />
+                            <span className="text-[10px] font-bold text-slate-400 ml-1.5 shrink-0">{w.moneda}</span>
+                          </div>
+
+                          <span className={`font-mono font-black text-[11px] min-w-[76px] text-right shrink-0 ${!w.cambio ? 'text-slate-600' : w.diff > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {!w.cambio ? 'Exacto' : `${w.diff > 0 ? '+' : ''}${w.diff.toLocaleString('es-AR')}`}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className={`rounded-xl p-3 border flex justify-between items-center text-xs ${cantCambios === 0 ? 'bg-slate-950 border-slate-800 text-slate-400' : totalDiffUSD >= 0 ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300' : 'bg-rose-950/40 border-rose-500/40 text-rose-300'}`}>
+                    <span>Diferencia neta total ({cantCambios} {cantCambios === 1 ? 'ajuste' : 'ajustes'}):</span>
+                    <strong className="font-mono text-sm">
+                      {cantCambios === 0 ? '$0' : `${totalDiffUSD >= 0 ? '+' : '-'}${formatDinero(Math.abs(convertirParaMostrar(totalDiffUSD, 'USD')))}`}
+                    </strong>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button type="submit" disabled={cantCambios === 0} className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black py-2.5 rounded-xl transition text-xs shadow-md">
+                      <i className="fa-solid fa-check-double mr-1.5"></i>Confirmar Arqueo ({cantCambios})
+                    </button>
+                    <button type="button" onClick={() => setArqueoAbierto(false)} className="bg-slate-800 hover:bg-slate-700 text-white font-bold px-4 py-2.5 rounded-xl transition text-xs">Cancelar</button>
+                  </div>
+                </form>
+              </div>
+            );
+          })()}
+          
           {liquidandoActivo && (() => {
             const decUSD = aUSDBase(liquidandoActivo.monto, liquidandoActivo.moneda, db.cotizacionDolar);
             const realNum = parseFloat(liquidandoActivo.montoReal) || 0;
