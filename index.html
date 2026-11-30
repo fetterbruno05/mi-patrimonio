@@ -4,6 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>Patrimonio Cloud - Bruno</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Patrimonio">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -111,11 +114,13 @@
     };
 
     function App() {
+      const [authChecking, setAuthChecking] = useState(true);
       const [isLoaded, setIsLoaded] = useState(false);
-      const [sesion, setSesion] = useState(false);
+      const [sesion, setSesion] = useState(null);
+      const [emailInput, setEmailInput] = useState('');
       const [passInput, setPassInput] = useState('');
+      const [cargandoLogin, setCargandoLogin] = useState(false);
       const [errorLogin, setErrorLogin] = useState('');
-
       const [db, setDb] = useState(DB_TEMPLATE);
       const [vista, setVista] = useState('patrimonio'); 
       const [menuAbierto, setMenuAbierto] = useState(false);
@@ -334,11 +339,48 @@
       };
 
       useEffect(() => {
+        if (!supaClient) {
+          setAuthChecking(false);
+          return;
+        }
+        supaClient.auth.getSession().then(({ data }) => {
+          setSesion(data?.session || null);
+          setAuthChecking(false);
+        }).catch(() => {
+          setAuthChecking(false);
+        });
+
+        const { data: authListener } = supaClient.auth.onAuthStateChange((_event, sessionAct) => {
+          setSesion(sessionAct || null);
+          setAuthChecking(false);
+        });
+
+        return () => {
+          if (authListener?.subscription) authListener.subscription.unsubscribe();
+        };
+      }, []);
+
+      const usuarioAuthId = sesion?.user?.id || null;
+
+      useEffect(() => {
+        if (!usuarioAuthId) {
+          versionLocalRef.current = 0;
+          setIsLoaded(false);
+          return;
+        }
+
+        setIsLoaded(false);
+
         async function fetchNube() {
           if (!supaClient) { setIsLoaded(true); return; }
           try {
             const { data, error } = await supaClient.from('iconnecture_data').select('payload').eq('id', 1).single();
-            if (error) throw error;
+            if (error) {
+              console.error("Error leyendo base:", error);
+              alert("⚠️ No se pudo leer tu base de datos. Si recién activaste el candado RLS, revisá que el email del permiso SQL coincida exacto con tu email de inicio de sesión.");
+              setIsLoaded(true);
+              return;
+            }
             if (data && data.payload) {
               const baseCargada = normalizarPayloadNube(data.payload);
               const ahoraTs = Date.now();
@@ -402,12 +444,12 @@
                   setBloqueoBackup(true);
               }
             }
-          } catch (err) { console.error("Iniciando de cero."); }
+          } catch (err) { console.error("Error inicial:", err); }
           setIsLoaded(true);
         }
         fetchNube();
 
-        // 1. CANAL TIEMPO REAL (SUPABASE REALTIME)
+        // 1. CANAL TIEMPO REAL (SUPABASE REALTIME AUTENTICADO)
         let canalRealtime = null;
         if (supaClient) {
           canalRealtime = supaClient
@@ -441,7 +483,7 @@
           window.removeEventListener('focus', alVolverFoco);
           if (canalRealtime && supaClient) supaClient.removeChannel(canalRealtime);
         };
-      }, []);
+      }, [usuarioAuthId]);
 
       const guardarEnNube = async (nuevoEstadoDb, forzarSobrescritura = false) => {
         if (!supaClient) {
@@ -507,10 +549,41 @@
         }
       };
 
-      const login = (e) => {
+      const login = async (e) => {
         e.preventDefault();
-        if (passInput === 'bruno123') { setSesion(true); setErrorLogin(''); }
-        else { setErrorLogin('Clave incorrecta'); setPassInput(''); }
+        if (!supaClient) return setErrorLogin('No hay conexión con el servidor.');
+        setCargandoLogin(true);
+        setErrorLogin('');
+        try {
+          const { data, error } = await supaClient.auth.signInWithPassword({
+            email: emailInput.trim(),
+            password: passInput
+          });
+          if (error) {
+            setErrorLogin('Email o contraseña incorrectos.');
+            setPassInput('');
+          } else if (data?.session) {
+            setSesion(data.session);
+            setPassInput('');
+          }
+        } catch (err) {
+          setErrorLogin('Error de conexión al iniciar sesión.');
+        } finally {
+          setCargandoLogin(false);
+        }
+      };
+
+      const cerrarSesion = async () => {
+        if (!window.confirm('¿Seguro querés cerrar sesión en este dispositivo?')) return;
+        if (supaClient) await supaClient.auth.signOut();
+        setSesion(null);
+        setDb(DB_TEMPLATE);
+        versionLocalRef.current = 0;
+        setIsLoaded(false);
+        setBloqueoCotizacion(false);
+        setBloqueoBackup(false);
+        setRevisionTnaCola([]);
+        setMenuAbierto(false);
       };
 
       const procesarBloqueoCotizacion = (e) => {
@@ -4889,24 +4962,49 @@
       // ==========================================
       // UI RENDER 
       // ==========================================
-      if (!isLoaded) return <div className="flex altura-dinamica items-center justify-center font-bold text-blue-400 animate-pulse text-lg">Conectando a tu Nube...</div>;
-      
+      if (authChecking) return <div className="flex altura-dinamica items-center justify-center font-bold text-blue-400 animate-pulse text-lg">Verificando sesión...</div>;
+
       if (!sesion) {
         return (
           <div className="flex items-center justify-center altura-dinamica bg-slate-950 p-4 w-full">
-            <form onSubmit={login} className="bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-xs w-full space-y-5 shadow-2xl fade-in">
+            <form onSubmit={login} className="bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-xs w-full space-y-4 shadow-2xl fade-in">
               <div className="text-center space-y-1.5">
-                <i className="fa-solid fa-fingerprint text-4xl text-blue-500 mb-2"></i>
+                <i className="fa-solid fa-shield-halved text-4xl text-blue-500 mb-2"></i>
                 <h1 className="text-2xl font-black text-white">Patrimonio</h1>
-                <p className="text-slate-400 text-xs font-bold tracking-widest uppercase">Acceso Privado</p>
+                <p className="text-slate-400 text-[10px] font-bold tracking-widest uppercase">Acceso Protegido • Supabase Auth</p>
               </div>
-              <input type="password" required placeholder="Tu clave..." value={passInput} onChange={e => {setPassInput(e.target.value); setErrorLogin('');}} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-center text-xl font-mono text-white tracking-widest focus:outline-none focus:border-blue-500" />
-              {errorLogin && <p className="text-rose-400 text-xs font-bold text-center mt-2">{errorLogin}</p>}
-              <button type="submit" className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-xl transition text-sm">Desbloquear</button>
+              <div className="space-y-2.5">
+                <input
+                  type="email"
+                  name="email"
+                  autoComplete="email"
+                  required
+                  placeholder="Tu email..."
+                  value={emailInput}
+                  onChange={e => { setEmailInput(e.target.value); setErrorLogin(''); }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-blue-500"
+                />
+                <input
+                  type="password"
+                  name="password"
+                  autoComplete="current-password"
+                  required
+                  placeholder="Tu contraseña..."
+                  value={passInput}
+                  onChange={e => { setPassInput(e.target.value); setErrorLogin(''); }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm font-mono text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              {errorLogin && <p className="text-rose-400 text-xs font-bold text-center">{errorLogin}</p>}
+              <button type="submit" disabled={cargandoLogin} className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3 rounded-xl transition text-sm shadow-lg">
+                {cargandoLogin ? 'Ingresando...' : 'Iniciar Sesión'}
+              </button>
             </form>
           </div>
         );
       }
+
+      if (!isLoaded) return <div className="flex altura-dinamica items-center justify-center font-bold text-blue-400 animate-pulse text-lg">Conectando a tu Nube...</div>;
 
       if (bloqueoCotizacion) {
           return (
@@ -5090,6 +5188,9 @@
               <input ref={inputBackupRef} type="file" accept=".json,application/json" onChange={leerArchivoBackup} className="hidden" />
               <button type="button" onClick={() => inputBackupRef.current?.click()} className="w-full bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-cyan-400 border border-slate-800 rounded-xl py-1.5 px-2 text-[10px] font-bold transition flex items-center justify-center gap-1.5">
                 <i className="fa-solid fa-upload text-cyan-400"></i> Restaurar Backup (.json)
+              </button>
+              <button type="button" onClick={cerrarSesion} className="w-full bg-rose-950/40 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 rounded-xl py-1.5 px-2 text-[10px] font-bold transition flex items-center justify-center gap-1.5">
+                <i className="fa-solid fa-right-from-bracket"></i> Cerrar Sesión
               </button>
             </div>
           </aside>
