@@ -211,6 +211,10 @@
 
       const [nuevaVenta, setNuevaVenta] = useState({ modelo: '', almacenamiento: '128GB', color: '', bateria: '100%', imei: '', precioVenta: '', precioVentaMoneda: 'USD', comisionPorUnidad: '20000', moneda: 'ARS', vendioCargador: false });
       const [filtroVentas, setFiltroVentas] = useState('');
+      const [filtroMesVentas, setFiltroMesVentas] = useState(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      });
       const [desgloseVentaFecha, setDesgloseVentaFecha] = useState(null);
       const [editandoVenta, setEditandoVenta] = useState(null);
       const [mostrarCargadorSuelto, setMostrarCargadorSuelto] = useState(false);
@@ -264,7 +268,7 @@
       const [chatAsistente, setChatAsistente] = useState([{ emisor: 'bot', texto: '¡Hola! Soy tu asistente de auditoría. Preguntame por ej: "qué gastos agregué ayer", o "movimientos de stock".' }]);
       const chatEndRef = useRef(null);
 
-      const generarLog = (accion, detalle, datosExtra = null) => ({ id: Date.now() + Math.floor(Math.random() * 1000), fecha: new Date().toISOString(), usuario: 'Bruno', accion, detalle, datosExtra });
+      const generarLog = (accion, detalle) => ({ id: Date.now() + Math.floor(Math.random() * 1000), fecha: new Date().toISOString(), usuario: 'Bruno', accion, detalle });
 
       const opcionesConcepto = useMemo(() => [...new Set(db.historiaConceptos || [])], [db.historiaConceptos]);
       const opcionesStock = useMemo(() => [...new Set(db.historiaStock || [])], [db.historiaStock]);
@@ -477,7 +481,8 @@
           else histPrev.push(puntoMesActual);
           histPrev.sort((a, b) => a.mes.localeCompare(b.mes));
 
-          const estadoFinal = { ...nuevoEstadoDb, historialPatrimonio: histPrev, ultimaModificacionTs: nuevoTs };
+          const actividadLiviana = (nuevoEstadoDb.actividad || []).slice(0, 500).map(({ datosExtra, ...resto }) => resto);
+          const estadoFinal = { ...nuevoEstadoDb, actividad: actividadLiviana, historialPatrimonio: histPrev, ultimaModificacionTs: nuevoTs };
           const { error } = await supaClient.from('iconnecture_data').update({ payload: estadoFinal }).eq('id', 1);
 
           if (error) {
@@ -862,6 +867,7 @@
         setNuevoGastoFijo({ concepto: '', ambito: ambitoVal, monto: '', moneda: 'ARS', tipo: 'fijo', cuotasTotales: '3', diaVencimiento: '1' });
       };
 
+      const esGastoFijoActivo = (g) => !(g.tipo === 'cuotas' && g.cuotasTotales && (parseInt(g.cuotasPagadas) || 0) >= parseInt(g.cuotasTotales));
       const estaPagadoEsteMes = (itemFijo) => {
         const hoy = new Date();
         const mesActual = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
@@ -2026,12 +2032,14 @@
           return { deudasCobrar: deudasAc, bonosVentasAcreditados: bonosAc, bonusAcreditadoAhoraARS: Math.max(0, diffARS) };
       };
 
-      const acreditarBonusManualMesActual = () => {
+      const acreditarBonusManualMesActual = (mesObjetivo = null) => {
           const ahoraD = new Date();
-          const mesActualKey = `${ahoraD.getFullYear()}-${String(ahoraD.getMonth() + 1).padStart(2, '0')}`;
-          const res = aplicarBonusVentasSiCorresponde(mesActualKey, db.ventas || [], db.deudasCobrar || [], db.bonosVentasAcreditados || {});
+          const mesKeyTarget = (typeof mesObjetivo === 'string' && mesObjetivo)
+              ? mesObjetivo
+              : `${ahoraD.getFullYear()}-${String(ahoraD.getMonth() + 1).padStart(2, '0')}`;
+          const res = aplicarBonusVentasSiCorresponde(mesKeyTarget, db.ventas || [], db.deudasCobrar || [], db.bonosVentasAcreditados || {});
           if (res.bonusAcreditadoAhoraARS <= 0) return alert('El bonus de este mes ya está acreditado.');
-          const log = generarLog('Acreditó Bonus Ventas', `Sumó $${res.bonusAcreditadoAhoraARS.toLocaleString('es-AR')} ARS por meta de ventas (${mesActualKey}) a Cuentas a Cobrar.`);
+          const log = generarLog('Acreditó Bonus Ventas', `Sumó $${res.bonusAcreditadoAhoraARS.toLocaleString('es-AR')} ARS por meta de ventas (${mesKeyTarget}) a Cuentas a Cobrar.`);
           guardarEnNube({ ...db, deudasCobrar: res.deudasCobrar, bonosVentasAcreditados: res.bonosVentasAcreditados, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
       };
 
@@ -2205,12 +2213,13 @@
           const ventaActualizada = {
               ...vOrig,
               cantidad: nvaCant,
-              modelo: (editandoVenta.modelo || '').trim(),
-              almacenamiento: (editandoVenta.almacenamiento || '').trim(),
-              color: (editandoVenta.color || '').trim(),
-              bateria: (editandoVenta.bateria || '').trim(),
-              imei: (editandoVenta.imei || '').trim(),
-              precioVenta: parseFloat(editandoVenta.precioVenta) || 0,
+              modelo: esCargSuelto ? '' : (editandoVenta.modelo || '').trim(),
+              almacenamiento: esCargSuelto ? '' : (editandoVenta.almacenamiento || '').trim(),
+              color: esCargSuelto ? '' : (editandoVenta.color || '').trim(),
+              bateria: esCargSuelto ? '' : (editandoVenta.bateria || '').trim(),
+              imei: esCargSuelto ? '' : (editandoVenta.imei || '').trim(),
+              notaCargador: esCargSuelto ? (editandoVenta.notaCargador || vOrig.notaCargador || 'Cargador suelto').trim() : vOrig.notaCargador,
+              precioVenta: esCargSuelto ? 0 : (parseFloat(editandoVenta.precioVenta) || 0),
               precioVentaMoneda: editandoVenta.precioVentaMoneda || 'USD',
               comisionUnitaria: nvaComiUnit,
               totalComision: nvoTotalComi,
@@ -2232,7 +2241,9 @@
               const antTotalComi = parseFloat(vOrig.totalComision) || 0;
               const antMon = vOrig.moneda || 'ARS';
               const motivoEq = "Comisiones de Venta de Equipos";
-              const tituloEq = ventaActualizada.modelo ? `${ventaActualizada.modelo} ${ventaActualizada.almacenamiento}`.trim() : `Ventas del ${vOrig.fecha}`;
+              const tituloEq = ventaActualizada.esCargadorSuelto
+                ? (ventaActualizada.notaCargador || 'Cargador suelto')
+                : (ventaActualizada.modelo ? `${ventaActualizada.modelo} ${ventaActualizada.almacenamiento}`.trim() : `Ventas del ${vOrig.fecha}`);
 
               if (nvaMon === antMon) {
                   const diffComi = nvoTotalComi - antTotalComi;
@@ -2667,8 +2678,7 @@
               }
           }
 
-          // CONDICIONES DE RECEPCIÓN
-          const yCond = Math.max(y + 4, 178);
+          // CONDICIONES DE RECEPCIÓN (CON AJUSTE DINÁMICO PARA NO PISAR LA FIRMA)
           const textoCond = [
               '1. El presupuesto estimado puede sufrir modificaciones si durante la apertura se detectan fallas internas o daños por humedad no visibles al ingreso.',
               '2. El taller no se responsabiliza por pérdida de datos o configuraciones; se recomienda realizar copia de seguridad antes de dejar el equipo.',
@@ -2678,6 +2688,16 @@
           doc.setFontSize(8.2);
           const condLines = doc.splitTextToSize(textoCond, 164);
           const condH = condLines.length * 4.5 + 16;
+
+          let yCond = y + 4;
+          if (yCond < 176 && (176 + condH <= 236)) {
+              yCond = 176;
+          }
+          if (yCond + condH > 266) {
+              doc.addPage();
+              yCond = 20;
+          }
+
           doc.setFillColor(248, 250, 252);
           doc.setDrawColor(226, 232, 240);
           doc.roundedRect(15, yCond, 180, condH, 2.5, 2.5, 'FD');
@@ -2692,22 +2712,26 @@
           doc.setTextColor(100, 116, 139);
           doc.text(condLines, 23, yCond + 14);
 
-          // FIRMA CURSIVA ESTILO LAPICERA NEGRA SOBRE LA LÍNEA
+          // FIRMA CURSIVA DINÁMICA (NUNCA SE PONE ENCIMA DE LAS CONDICIONES)
+          let yFirma = Math.max(258, yCond + condH + 18);
+          if (yFirma > 266) {
+              doc.addPage();
+              yFirma = 42;
+          }
           doc.setFont('times', 'italic');
           doc.setFontSize(22);
           doc.setTextColor(15, 15, 20);
-          doc.text('iConnecture', 55, 256.2, { align: 'center' });
+          doc.text('iConnecture', 55, yFirma - 1.8, { align: 'center' });
 
           doc.setLineWidth(0.2);
           doc.setDrawColor(148, 163, 184);
-          doc.line(25, 258, 85, 258);
-          doc.line(125, 258, 185, 258);
+          doc.line(25, yFirma, 85, yFirma);
+          doc.line(125, yFirma, 185, yFirma);
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(8.5);
           doc.setTextColor(100, 116, 139);
-          doc.text('Firma Responsable • iConnecture', 55, 263.5, { align: 'center' });
-          doc.text('Conformidad del Cliente', 155, 263.5, { align: 'center' });
-
+          doc.text('Firma Responsable • iConnecture', 55, yFirma + 5.5, { align: 'center' });
+          doc.text('Conformidad del Cliente', 155, yFirma + 5.5, { align: 'center' });
           // PIE DE PÁGINA CON CONTACTO
           doc.setDrawColor(226, 232, 240);
           doc.line(15, 277, 195, 277);
@@ -2986,8 +3010,12 @@
           setVista('reparacionesFin');
       };
       const eliminarEquipoTaller = (itemEquipo) => {
-          if (window.confirm(`¿Estás seguro de ELIMINAR el registro de este ${itemEquipo.modelo} sin cobrar nada?`)) {
-              const log = generarLog('Eliminó Equipo de Taller', `Se eliminó el ${itemEquipo.modelo}.`, itemEquipo);
+          const senaVal = parseFloat(itemEquipo.sena) || 0;
+          const avisoSena = senaVal > 0
+              ? `\n\n⚠️ ATENCIÓN: Este equipo tiene una SEÑA registrada de ${senaVal.toLocaleString('es-AR')} ${itemEquipo.senaMoneda || 'ARS'}${itemEquipo.senaMetodo ? ` (${itemEquipo.senaMetodo})` : ''}.\nRecordá devolverla o rendirla si se cancela la reparación.`
+              : '';
+          if (window.confirm(`¿Estás seguro de ELIMINAR el registro de este ${itemEquipo.modelo} sin cobrar nada?${avisoSena}`)) {
+              const log = generarLog('Eliminó Equipo de Taller', `Se eliminó el ${itemEquipo.modelo}${senaVal > 0 ? ` (tenía seña de ${senaVal} ${itemEquipo.senaMoneda || 'ARS'})` : ''}.`);
               guardarEnNube({ ...db, taller: (db.taller || []).filter(e => e.id !== itemEquipo.id), actividad: [log, ...(db.actividad || [])].slice(0, 500) });
           }
       };
@@ -3805,7 +3833,7 @@
               }
           });
 
-          const gastosFijosMesUSD = (db.gastosFijos || []).reduce((acc, g) => acc + aUSDBase(g.monto, g.moneda, db.cotizacionDolar), 0);
+          const gastosFijosMesUSD = (db.gastosFijos || []).filter(esGastoFijoActivo).reduce((acc, g) => acc + aUSDBase(g.monto, g.moneda, db.cotizacionDolar), 0);
 
           const totalIngresosLimpiosUSD = ganVentasUSD + ganTallerClienteUSD + ganTallerGremioUSD;
           const totalGastosUSD = gastosSueltosUSD + gastosFijosMesUSD;
@@ -3829,7 +3857,8 @@
           const stockUSD = (db.stock || []).reduce((acc, s) => acc + (aUSDBase(s.monto, s.moneda, db.cotizacionDolar) * (parseInt(s.cantidad) || 0)), 0);
           const cobrarUSD = (db.deudasCobrar || []).reduce((acc, d) => acc + aUSDBase(d.monto, d.moneda || 'USD', db.cotizacionDolar), 0);
           const deudasUSD = (db.deudas || []).reduce((acc, d) => acc + aUSDBase(d.monto, d.moneda, db.cotizacionDolar), 0);
-          const patrimonioNetoUSD = Math.max(0, billUSD + stockUSD + cobrarUSD - deudasUSD);
+          const tallerPendUSD = (db.reparacionesFin || []).reduce((acc, r) => r.estadoCobro === 'pendiente' ? acc + (parseFloat(r.montoAdeudadoRestante) || 0) : acc, 0);
+          const patrimonioNetoUSD = Math.max(0, billUSD + stockUSD + cobrarUSD + tallerPendUSD - deudasUSD);
 
           const gastoBaseMensualUSD = totalGastosUSD > 0 ? totalGastosUSD : gastosFijosMesUSD;
           const mesesBlindaje = gastoBaseMensualUSD > 0 ? (patrimonioNetoUSD / gastoBaseMensualUSD) : 0;
@@ -3877,7 +3906,7 @@
       const tDeudPenUSD = (db.deudas || []).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
       const tDeudCobUSD = (db.deudasCobrar || []).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0); 
       
-      const tGastFijUSD = (db.gastosFijos || []).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
+      const tGastFijUSD = (db.gastosFijos || []).filter(esGastoFijoActivo).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
       const tGastPuntUSD = (db.gastosPuntuales || []).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
       
       const now = new Date();
@@ -3974,7 +4003,7 @@
 
       const resumenGastosVista = useMemo(() => {
         const sueltosMes = (db.gastosPuntuales || []).filter(g => filtroMesGastos === 'todos' || obtenerMesKeyGasto(g) === filtroMesGastos);
-        const fijosTodos = db.gastosFijos || [];
+        const fijosTodos = (db.gastosFijos || []).filter(esGastoFijoActivo);
         const coti = parseFloat(db.cotizacionDolar) || 1500;
 
         let fijosUSD = 0; let sueltosUSD = 0; let personalUSD = 0; let trabajoUSD = 0;
@@ -4008,7 +4037,7 @@
           });
         }
         if (filtroGraficoGastos === 'todos' || filtroGraficoGastos === 'fijos') {
-          gastosFijosFiltrados.forEach(f => {
+          gastosFijosFiltrados.filter(esGastoFijoActivo).forEach(f => {
             const val = convertirParaMostrar(f.monto, f.moneda);
             const cat = (f.concepto || 'Gasto Fijo').trim();
             const amb = f.ambito || 'personal';
@@ -5007,18 +5036,56 @@
                 </div>
               )}
 
-              {/* VISTA 3: VENTAS Y COMISIONES */}
-              {vista === 'ventas' && (
+              {/* VISTA 3: VENTAS Y COMISIONES (CON SELECTOR DE MES) */}
+              {vista === 'ventas' && (() => {
+                const setMesV = new Set([mesActualKey]);
+                (db.ventas || []).forEach(v => setMesV.add(obtenerMesKeyVenta(v)));
+                const mesesDisponiblesVentas = Array.from(setMesV).sort((a, b) => b.localeCompare(a));
+
+                const mesBonusKey = filtroMesVentas === 'todos' ? mesActualKey : filtroMesVentas;
+                const nombreMesBonus = formatearNombreMes(mesBonusKey);
+                let eqMesSel = 0; let cargMesSel = 0; let comiMesSelUSD = 0;
+
+                (db.ventas || []).forEach(v => {
+                  if (obtenerMesKeyVenta(v) !== mesBonusKey) return;
+                  const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
+                  const cargV = obtenerCantCargadoresVenta(v);
+                  eqMesSel += cantV;
+                  cargMesSel += cargV;
+                  comiMesSelUSD += aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + (cargV * 5);
+                });
+
+                const bonusMesSelARS = calcularBonusMesARS(eqMesSel);
+                const bonusMesSelYaAcreditadoARS = parseFloat((db.bonosVentasAcreditados || {})[mesBonusKey]) || 0;
+                const totalMesSelConBonusUSD = comiMesSelUSD + (bonusMesSelARS / db.cotizacionDolar);
+
+                return (
                 <div className="max-w-4xl mx-auto space-y-5 fade-in">
+                  {/* BARRA DE SELECTOR DE MES */}
+                  <div className="bg-slate-900 border border-emerald-500/30 rounded-2xl p-3.5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5 shadow-lg">
+                    <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+                      <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider"><i className="fa-solid fa-calendar-days mr-1"></i>Período Ventas:</span>
+                      <select value={filtroMesVentas} onChange={e => setFiltroMesVentas(e.target.value)} className="flex-1 sm:flex-initial bg-slate-950 border border-emerald-500/50 rounded-xl px-3 py-1.5 text-white text-xs font-black focus:outline-none">
+                        {mesesDisponiblesVentas.map(m => (
+                          <option key={m} value={m}>{formatearNombreMes(m)}{m === mesActualKey ? ' (Actual)' : ''}</option>
+                        ))}
+                        <option value="todos">📅 Todos los meses (Histórico)</option>
+                      </select>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Viendo: <strong className="text-white">{filtroMesVentas === 'todos' ? 'Histórico completo' : nombreMesBonus}</strong> • <span className="text-emerald-400 font-mono font-bold">{eqMesSel} eq.</span>{cargMesSel > 0 ? <span className="text-amber-300 font-mono font-bold"> • {cargMesSel} carg.</span> : ''}
+                    </p>
+                  </div>
+
                   <div className="grid grid-cols-3 gap-3">
                     <div className="bg-gradient-to-br from-emerald-900/40 to-slate-900 border border-emerald-500/30 rounded-2xl p-3.5 sm:p-4 shadow-lg text-center">
-                      <p className="text-[9px] sm:text-[10px] font-bold text-emerald-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-calendar-week mr-1"></i>Semana</p>
+                      <p className="text-[9px] sm:text-[10px] font-bold text-emerald-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-calendar-week mr-1"></i>Semana Actual</p>
                       <h2 className="text-base sm:text-2xl font-black text-white truncate">{formatDinero(convertirParaMostrar(tVtasSemUSD, 'USD'))}</h2>
                     </div>
                     <div className="bg-gradient-to-br from-emerald-900/40 to-slate-900 border border-emerald-500/30 rounded-2xl p-3.5 sm:p-4 shadow-lg text-center">
-                      <p className="text-[9px] sm:text-[10px] font-bold text-emerald-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-calendar-days mr-1"></i>Este Mes</p>
-                      <h2 className="text-base sm:text-2xl font-black text-white truncate">{formatDinero(convertirParaMostrar(tVtasMesUSD, 'USD'))}</h2>
-                      <p className="text-slate-400 text-[9px] font-mono mt-0.5">{tEqMesActual} eq.{bonusMesActualARS > 0 ? ` • +$${(bonusMesActualARS/1000).toFixed(0)}k bonus` : ''}</p>
+                      <p className="text-[9px] sm:text-[10px] font-bold text-emerald-400 uppercase tracking-wider mb-1 truncate"><i className="fa-solid fa-calendar-days mr-1"></i>{mesBonusKey === mesActualKey ? 'Este Mes' : nombreMesBonus}</p>
+                      <h2 className="text-base sm:text-2xl font-black text-white truncate">{formatDinero(convertirParaMostrar(totalMesSelConBonusUSD, 'USD'))}</h2>
+                      <p className="text-slate-400 text-[9px] font-mono mt-0.5">{eqMesSel} eq.{bonusMesSelARS > 0 ? ` • +$${(bonusMesSelARS/1000).toFixed(0)}k bonus` : ''}</p>
                     </div>
                     <div className="bg-gradient-to-br from-emerald-900/40 to-slate-900 border border-emerald-500/30 rounded-2xl p-3.5 sm:p-4 shadow-lg text-center">
                       <p className="text-[9px] sm:text-[10px] font-bold text-emerald-400 uppercase tracking-wider mb-1"><i className="fa-solid fa-sack-dollar mr-1"></i>Histórico</p>
@@ -5027,31 +5094,31 @@
                     </div>
                   </div>
 
-                  {/* TRACKER DE BONUS MENSUAL (30 -> $100K | 60 -> $200K | 90 -> $300K) */}
+                  {/* TRACKER DE BONUS MENSUAL (CONECTADO AL MES SELECCIONADO) */}
                   <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-4 space-y-3 shadow-lg">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
                       <div>
                         <h3 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
-                          <i className="fa-solid fa-trophy text-amber-400"></i> Bonus Mensual por Volumen de Ventas
+                          <i className="fa-solid fa-trophy text-amber-400"></i> Bonus Mensual — {nombreMesBonus}
                         </h3>
                         <p className="text-[11px] text-slate-400">
-                          Llevás <strong className="text-white font-mono">{tEqMesActual}</strong> ventas este mes •{' '}
-                          {tEqMesActual < 30
-                            ? <>Te faltan <strong className="text-amber-400">{30 - tEqMesActual}</strong> para desbloquear <strong>$100.000 ARS</strong></>
-                            : tEqMesActual < 60
-                              ? <>Te faltan <strong className="text-amber-400">{60 - tEqMesActual}</strong> para llegar a <strong>$200.000 ARS</strong> (+$100k extra)</>
-                              : tEqMesActual < 90
-                                ? <>Te faltan <strong className="text-amber-400">{90 - tEqMesActual}</strong> para el tope de <strong>$300.000 ARS</strong> (+$100k extra)</>
+                          Total en {nombreMesBonus}: <strong className="text-white font-mono">{eqMesSel}</strong> ventas •{' '}
+                          {eqMesSel < 30
+                            ? <>Faltan <strong className="text-amber-400">{30 - eqMesSel}</strong> para desbloquear <strong>$100.000 ARS</strong></>
+                            : eqMesSel < 60
+                              ? <>Faltan <strong className="text-amber-400">{60 - eqMesSel}</strong> para llegar a <strong>$200.000 ARS</strong> (+$100k extra)</>
+                              : eqMesSel < 90
+                                ? <>Faltan <strong className="text-amber-400">{90 - eqMesSel}</strong> para el tope de <strong>$300.000 ARS</strong> (+$100k extra)</>
                                 : <strong className="text-emerald-400">¡Meta máxima alcanzada ($300.000 ARS)!</strong>}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className={`px-3 py-1 rounded-xl text-xs font-mono font-black border ${bonusMesActualARS > 0 ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-400' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
-                          Bonus mes: $ {bonusMesActualARS.toLocaleString('es-AR')} ARS
+                        <span className={`px-3 py-1 rounded-xl text-xs font-mono font-black border ${bonusMesSelARS > 0 ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-400' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
+                          Bonus: $ {bonusMesSelARS.toLocaleString('es-AR')} ARS
                         </span>
-                        {bonusMesActualARS > bonusMesYaAcreditadoARS && (
-                          <button type="button" onClick={acreditarBonusManualMesActual} className="bg-amber-600 hover:bg-amber-500 text-white font-black px-3 py-1.5 rounded-xl text-xs transition shadow-md animate-pulse">
-                            <i className="fa-solid fa-gift mr-1.5"></i>Acreditar +${(bonusMesActualARS - bonusMesYaAcreditadoARS).toLocaleString('es-AR')} a "Por Cobrar"
+                        {bonusMesSelARS > bonusMesSelYaAcreditadoARS && (
+                          <button type="button" onClick={() => acreditarBonusManualMesActual(mesBonusKey)} className="bg-amber-600 hover:bg-amber-500 text-white font-black px-3 py-1.5 rounded-xl text-xs transition shadow-md animate-pulse">
+                            <i className="fa-solid fa-gift mr-1.5"></i>Acreditar +${(bonusMesSelARS - bonusMesSelYaAcreditadoARS).toLocaleString('es-AR')} a "Por Cobrar"
                           </button>
                         )}
                       </div>
@@ -5059,7 +5126,7 @@
 
                     <div className="space-y-1.5">
                       <div className="w-full bg-slate-950 rounded-full h-3.5 border border-slate-800 overflow-hidden p-0.5">
-                        <div className="h-full rounded-full bg-gradient-to-r from-amber-500 via-emerald-500 to-teal-400 transition-all duration-500" style={{width: `${Math.min(100, (tEqMesActual / 90) * 100)}%`}}></div>
+                        <div className="h-full rounded-full bg-gradient-to-r from-amber-500 via-emerald-500 to-teal-400 transition-all duration-500" style={{width: `${Math.min(100, (eqMesSel / 90) * 100)}%`}}></div>
                       </div>
                       <div className="grid grid-cols-3 gap-2 text-center pt-0.5">
                         {[
@@ -5067,7 +5134,7 @@
                           { meta: 60, monto: '$200.000', sub: '+$100k extra' },
                           { meta: 90, monto: '$300.000', sub: '+$100k extra' }
                         ].map(h => {
-                          const cumplido = tEqMesActual >= h.meta;
+                          const cumplido = eqMesSel >= h.meta;
                           return (
                             <div key={h.meta} className={`rounded-xl p-2 border text-[10px] transition ${cumplido ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-300' : 'bg-slate-950 border-slate-800 text-slate-500'}`}>
                               <p className="font-black text-xs">{cumplido ? '✅' : '🎯'} {h.meta} Ventas</p>
@@ -5113,7 +5180,7 @@
                         </div>
                       </form>
                     )}
-                    
+
                     <form onSubmit={registrarVenta} className="bg-slate-950 p-3.5 sm:p-4 rounded-xl border border-slate-800 space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                         <div className="sm:col-span-5">
@@ -5185,16 +5252,19 @@
                       </button>
                     </form>
 
-                    {/* HISTÓRICO AGRUPADO POR DÍA CON DESGLOSE DESPLEGABLE */}
+                    {/* HISTÓRICO AGRUPADO POR DÍA FILTRADO POR MES */}
                     <div className="space-y-2.5 pt-2">
                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2">
-                        <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Registro Histórico Agrupado por Día</h4>
+                        <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Registro por Día — {formatearNombreMes(filtroMesVentas)}</h4>
                         <input type="text" placeholder="Buscar por modelo, IMEI, color, fecha..." value={filtroVentas} onChange={e => setFiltroVentas(e.target.value)} className="w-full sm:w-64 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-xs focus:outline-none focus:border-emerald-500" />
                       </div>
                       {(() => {
                         const q = filtroVentas.toLowerCase().trim();
-                        const ventasVisibles = (db.ventas || []).filter(v => !q || (v.modelo || '').toLowerCase().includes(q) || (v.imei || '').includes(q) || (v.color || '').toLowerCase().includes(q) || (v.fecha || '').includes(q) || (q.includes('carg') && obtenerCantCargadoresVenta(v) > 0));
-                        if (ventasVisibles.length === 0) return <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Sin registros para mostrar.</p>;
+                        const ventasVisibles = (db.ventas || []).filter(v => {
+                          if (filtroMesVentas !== 'todos' && obtenerMesKeyVenta(v) !== filtroMesVentas) return false;
+                          return !q || (v.modelo || '').toLowerCase().includes(q) || (v.imei || '').includes(q) || (v.color || '').toLowerCase().includes(q) || (v.fecha || '').includes(q) || (v.notaCargador || '').toLowerCase().includes(q) || (q.includes('carg') && obtenerCantCargadoresVenta(v) > 0);
+                        });
+                        if (ventasVisibles.length === 0) return <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Sin registros en {formatearNombreMes(filtroMesVentas)}.</p>;
 
                         const mapaDias = {};
                         ventasVisibles.forEach(v => {
@@ -5224,9 +5294,11 @@
                                 <div>
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <p className="font-black text-white text-sm sm:text-base">{dia.fecha}</p>
-                                    <span className="bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 px-2 py-0.5 rounded text-[10px] font-black">
-                                      {dia.totalEquipos} {dia.totalEquipos === 1 ? 'equipo' : 'equipos'}
-                                    </span>
+                                    {dia.totalEquipos > 0 && (
+                                      <span className="bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 px-2 py-0.5 rounded text-[10px] font-black">
+                                        {dia.totalEquipos} {dia.totalEquipos === 1 ? 'equipo' : 'equipos'}
+                                      </span>
+                                    )}
                                     {dia.totalCargadores > 0 && (
                                       <span className="bg-amber-950/80 border border-amber-500/50 text-amber-300 px-2 py-0.5 rounded text-[10px] font-black">
                                         <i className="fa-solid fa-bolt mr-1"></i>{dia.totalCargadores} {dia.totalCargadores === 1 ? 'cargador' : 'cargadores'} (+U$D {dia.totalCargadores * 5})
@@ -5234,7 +5306,7 @@
                                     )}
                                   </div>
                                   <p className="text-[11px] text-slate-500 mt-0.5">
-                                    {dia.items.length === 1 && !dia.items[0].modelo ? 'Registro grupal (podés editarlo para sumar cargadores)' : `${dia.items.length} ${dia.items.length === 1 ? 'operación registrada' : 'operaciones registradas'} este día`}
+                                    {dia.items.length === 1 && !dia.items[0].modelo && !dia.items[0].esCargadorSuelto ? 'Registro grupal (podés editarlo para sumar cargadores)' : `${dia.items.length} ${dia.items.length === 1 ? 'operación registrada' : 'operaciones registradas'} este día`}
                                   </p>
                                 </div>
 
@@ -5292,7 +5364,7 @@
                                         <div className="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto border-t sm:border-t-0 border-slate-800/60 pt-2 sm:pt-0 shrink-0">
                                           <div className="text-left sm:text-right">
                                             <span className="font-mono font-black text-emerald-400 text-sm">+{formatDinero(convertirParaMostrar(comiItemUSD, 'USD'))}</span>
-                                            {cantCarg > 0 && !modoPrivado && (
+                                            {cantCarg > 0 && !item.esCargadorSuelto && !modoPrivado && (
                                               <p className="text-[9px] text-amber-400 font-mono">Eq: {item.totalComision} {item.moneda} + U$D {cantCarg * 5}</p>
                                             )}
                                           </div>
@@ -5304,17 +5376,18 @@
                                               color: item.color || '',
                                               bateria: item.bateria || '',
                                               imei: item.imei || '',
+                                              notaCargador: item.notaCargador || 'Cargador suelto',
                                               precioVenta: item.precioVenta || '',
                                               precioVentaMoneda: item.precioVentaMoneda || 'USD',
-                                              cantidad: item.cantidad || 1,
-                                              comisionUnitaria: item.comisionUnitaria || ((parseFloat(item.totalComision) || 0) / (parseInt(item.cantidad) || 1)),
+                                              cantidad: item.esCargadorSuelto ? 0 : (item.cantidad || 1),
+                                              comisionUnitaria: item.esCargadorSuelto ? 0 : (item.comisionUnitaria || ((parseFloat(item.totalComision) || 0) / (parseInt(item.cantidad) || 1))),
                                               moneda: item.moneda || 'ARS',
                                               cantidadCargadores: obtenerCantCargadoresVenta(item),
                                               ajustarCobrar: true
-                                            })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-7 h-7 rounded-lg text-[11px] transition" title="Editar venta o sumar cargadores">
+                                            })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-7 h-7 rounded-lg text-[11px] transition" title="Editar">
                                               <i className="fa-solid fa-pen"></i>
                                             </button>
-                                            <button type="button" onClick={() => eliminarRegistroVenta(item)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-7 h-7 rounded-lg text-[11px] transition" title="Eliminar venta">
+                                            <button type="button" onClick={() => eliminarRegistroVenta(item)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-7 h-7 rounded-lg text-[11px] transition" title="Eliminar">
                                               <i className="fa-solid fa-trash"></i>
                                             </button>
                                           </div>
@@ -5331,7 +5404,8 @@
                     </div>
                   </div>
                 </div>
-              )}
+                );
+              })()}
               
               {/* VISTA 4: TALLER INGRESOS */}
               {vista === 'taller' && (
@@ -7587,7 +7661,7 @@
                       }
                     });
                     const gastosMesSueltosUSD = (db.gastosPuntuales || []).filter(g => obtenerMesKeyGasto(g) === mesActualKey).reduce((acc, g) => acc + aUSDBase(g.monto, g.moneda, db.cotizacionDolar), 0);
-                    const gastosMesFijosUSD = (db.gastosFijos || []).reduce((acc, f) => acc + aUSDBase(f.monto, f.moneda, db.cotizacionDolar), 0);
+                    const gastosMesFijosUSD = (db.gastosFijos || []).filter(esGastoFijoActivo).reduce((acc, f) => acc + aUSDBase(f.monto, f.moneda, db.cotizacionDolar), 0);
                     const ahorroRealMesUSD = redondear(ganMesRealUSD - (gastosMesSueltosUSD + gastosMesFijosUSD));
 
                     const ahorroBaseUSD = proyeccionConfig.modoAhorro === 'manual'
@@ -9972,88 +10046,106 @@
             <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-4 z-50 fade-in">
               <form onSubmit={guardarEdicionVenta} className="bg-slate-900 border border-slate-700 rounded-2xl p-5 max-w-md w-full space-y-3.5 shadow-2xl max-h-[90vh] overflow-y-auto">
                 <h3 className="font-black text-white text-base border-b border-slate-800 pb-2.5">
-                  <i className="fa-solid fa-pen-to-square text-emerald-400 mr-2"></i>Editar Venta ({editandoVenta.fecha})
+                  <i className={`fa-solid ${editandoVenta.esCargadorSuelto ? 'fa-plug-circle-bolt text-amber-400' : 'fa-pen-to-square text-emerald-400'} mr-2`}></i>
+                  {editandoVenta.esCargadorSuelto ? `Editar Cargador Suelto (${editandoVenta.fecha})` : `Editar Venta (${editandoVenta.fecha})`}
                 </h3>
                 <div className="space-y-2.5 text-xs">
-                  {editandoVenta.modelo || (parseInt(editandoVenta.cantidad) || 1) === 1 ? (
+                  {editandoVenta.esCargadorSuelto ? (
                     <>
-                      <div className="grid grid-cols-12 gap-2">
-                        <div className="col-span-8">
-                          <label className="text-slate-400 font-bold mb-1 block">Modelo (Opcional en ventas viejas)</label>
-                          <input type="text" placeholder="Ej: iPhone 15 Pro" value={editandoVenta.modelo} onChange={e => setEditandoVenta({...editandoVenta, modelo: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
-                        </div>
-                        <div className="col-span-4">
-                          <label className="text-slate-400 font-bold mb-1 block">Capacidad</label>
-                          <select value={editandoVenta.almacenamiento || '128GB'} onChange={e => setEditandoVenta({...editandoVenta, almacenamiento: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-white font-bold">
-                            <option value="64GB">64GB</option>
-                            <option value="128GB">128GB</option>
-                            <option value="256GB">256GB</option>
-                            <option value="512GB">512GB</option>
-                            <option value="1TB">1TB</option>
-                            <option value="2TB">2TB</option>
-                          </select>
-                        </div>
+                      <div>
+                        <label className="text-slate-400 font-bold mb-1 block">Detalle / Tipo de Cargador</label>
+                        <input type="text" required placeholder="Ej: Cargador 20W USB-C" value={editandoVenta.notaCargador || ''} onChange={e => setEditandoVenta({...editandoVenta, notaCargador: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-3 flex items-center justify-between gap-2">
                         <div>
-                          <label className="text-slate-400 font-bold mb-1 block">Color</label>
-                          <input type="text" placeholder="Color" value={editandoVenta.color} onChange={e => setEditandoVenta({...editandoVenta, color: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+                          <label className="text-amber-300 font-black block"><i className="fa-solid fa-plug-circle-bolt mr-1.5"></i>Cantidad de cargadores</label>
+                          <span className="text-[10px] text-slate-400">U$D 5 fijos c/u (Total: <strong className="text-amber-300">U$D {(parseInt(editandoVenta.cantidadCargadores) || 0) * 5}</strong>)</span>
                         </div>
-                        <div>
-                          <label className="text-slate-400 font-bold mb-1 block">Batería</label>
-                          <input type="text" placeholder="100% / Sellado" value={editandoVenta.bateria} onChange={e => setEditandoVenta({...editandoVenta, bateria: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-slate-400 font-bold mb-1 block">IMEI (15 núm.)</label>
-                          <input type="text" maxLength="15" placeholder="15 dígitos" value={editandoVenta.imei} onChange={e => setEditandoVenta({...editandoVenta, imei: e.target.value.replace(/\D/g, '')})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
-                        </div>
-                        <div>
-                          <label className="text-cyan-400 font-bold mb-1 block">Precio de Venta</label>
-                          <div className="flex">
-                            <input type="number" step="any" placeholder="0" value={editandoVenta.precioVenta} onChange={e => setEditandoVenta({...editandoVenta, precioVenta: e.target.value})} className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-l-xl px-2.5 py-2 text-white font-mono" />
-                            <select value={editandoVenta.precioVentaMoneda || 'USD'} onChange={e => setEditandoVenta({...editandoVenta, precioVentaMoneda: e.target.value})} className="bg-slate-950 border border-slate-700 border-l-0 rounded-r-xl px-2 text-white font-bold"><option value="USD">USD</option><option value="ARS">ARS</option></select>
-                          </div>
-                        </div>
+                        <input type="number" min="1" required value={editandoVenta.cantidadCargadores} onChange={e => setEditandoVenta({...editandoVenta, cantidadCargadores: e.target.value})} className="w-20 bg-slate-950 border border-amber-500 rounded-lg px-2.5 py-1.5 text-amber-400 font-mono font-black text-center" />
                       </div>
                     </>
                   ) : (
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                      <label className="text-slate-400 font-bold mb-1 block">Cantidad de Equipos (Registro grupal)</label>
-                      <input type="number" min="1" required value={editandoVenta.cantidad} onChange={e => setEditandoVenta({...editandoVenta, cantidad: e.target.value})} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center font-bold" />
-                    </div>
+                    <>
+                      {editandoVenta.modelo || (parseInt(editandoVenta.cantidad) || 1) === 1 ? (
+                        <>
+                          <div className="grid grid-cols-12 gap-2">
+                            <div className="col-span-8">
+                              <label className="text-slate-400 font-bold mb-1 block">Modelo (Opcional en ventas viejas)</label>
+                              <input type="text" placeholder="Ej: iPhone 15 Pro" value={editandoVenta.modelo} onChange={e => setEditandoVenta({...editandoVenta, modelo: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+                            </div>
+                            <div className="col-span-4">
+                              <label className="text-slate-400 font-bold mb-1 block">Capacidad</label>
+                              <select value={editandoVenta.almacenamiento || '128GB'} onChange={e => setEditandoVenta({...editandoVenta, almacenamiento: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-white font-bold">
+                                <option value="64GB">64GB</option>
+                                <option value="128GB">128GB</option>
+                                <option value="256GB">256GB</option>
+                                <option value="512GB">512GB</option>
+                                <option value="1TB">1TB</option>
+                                <option value="2TB">2TB</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-slate-400 font-bold mb-1 block">Color</label>
+                              <input type="text" placeholder="Color" value={editandoVenta.color} onChange={e => setEditandoVenta({...editandoVenta, color: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+                            </div>
+                            <div>
+                              <label className="text-slate-400 font-bold mb-1 block">Batería</label>
+                              <input type="text" placeholder="100% / Sellado" value={editandoVenta.bateria} onChange={e => setEditandoVenta({...editandoVenta, bateria: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-slate-400 font-bold mb-1 block">IMEI (15 núm.)</label>
+                              <input type="text" maxLength="15" placeholder="15 dígitos" value={editandoVenta.imei} onChange={e => setEditandoVenta({...editandoVenta, imei: e.target.value.replace(/\D/g, '')})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
+                            </div>
+                            <div>
+                              <label className="text-cyan-400 font-bold mb-1 block">Precio de Venta</label>
+                              <div className="flex">
+                                <input type="number" step="any" placeholder="0" value={editandoVenta.precioVenta} onChange={e => setEditandoVenta({...editandoVenta, precioVenta: e.target.value})} className="w-full min-w-0 bg-slate-950 border border-slate-700 rounded-l-xl px-2.5 py-2 text-white font-mono" />
+                                <select value={editandoVenta.precioVentaMoneda || 'USD'} onChange={e => setEditandoVenta({...editandoVenta, precioVentaMoneda: e.target.value})} className="bg-slate-950 border border-slate-700 border-l-0 rounded-r-xl px-2 text-white font-bold"><option value="USD">USD</option><option value="ARS">ARS</option></select>
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <label className="text-slate-400 font-bold mb-1 block">Cantidad de Equipos (Registro grupal)</label>
+                          <input type="number" min="1" required value={editandoVenta.cantidad} onChange={e => setEditandoVenta({...editandoVenta, cantidad: e.target.value})} className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center font-bold" />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="text-emerald-400 font-bold mb-1 block">Comisión por Equipo</label>
+                        <div className="flex gap-2">
+                          <input type="number" step="any" required value={editandoVenta.comisionUnitaria} onChange={e => setEditandoVenta({...editandoVenta, comisionUnitaria: e.target.value})} className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
+                          <select value={editandoVenta.moneda} onChange={e => setEditandoVenta({...editandoVenta, moneda: e.target.value})} className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-white font-bold"><option value="ARS">ARS</option><option value="USD">USD</option></select>
+                        </div>
+                      </div>
+
+                      <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-3 space-y-2">
+                        <label className="text-amber-300 font-black block">
+                          <i className="fa-solid fa-plug-circle-bolt mr-1.5"></i>Cargadores vendidos (+U$D 5 USD c/u)
+                        </label>
+                        {(parseInt(editandoVenta.cantidad) || 1) > 1 ? (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-300 text-[11px]">¿Cuántos cargadores vendiste ese día?</span>
+                            <input type="number" min="0" value={editandoVenta.cantidadCargadores} onChange={e => setEditandoVenta({...editandoVenta, cantidadCargadores: e.target.value})} className="w-20 bg-slate-950 border border-amber-500 rounded-lg px-2.5 py-1.5 text-amber-400 font-mono font-black text-center" />
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button type="button" onClick={() => setEditandoVenta({...editandoVenta, cantidadCargadores: 0})} className={`py-1.5 rounded-lg font-bold border transition ${(parseInt(editandoVenta.cantidadCargadores) || 0) === 0 ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>
+                              No (0 carg.)
+                            </button>
+                            <button type="button" onClick={() => setEditandoVenta({...editandoVenta, cantidadCargadores: 1})} className={`py-1.5 rounded-lg font-black border transition ${(parseInt(editandoVenta.cantidadCargadores) || 0) >= 1 ? 'bg-amber-600 text-white border-amber-400' : 'bg-slate-950 text-amber-400 border-amber-500/40'}`}>
+                              ⚡ Sí (+U$D 5)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </>
                   )}
-
-                  <div>
-                    <label className="text-emerald-400 font-bold mb-1 block">Comisión por Equipo</label>
-                    <div className="flex gap-2">
-                      <input type="number" step="any" required value={editandoVenta.comisionUnitaria} onChange={e => setEditandoVenta({...editandoVenta, comisionUnitaria: e.target.value})} className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono" />
-                      <select value={editandoVenta.moneda} onChange={e => setEditandoVenta({...editandoVenta, moneda: e.target.value})} className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-white font-bold"><option value="ARS">ARS</option><option value="USD">USD</option></select>
-                    </div>
-                  </div>
-
-                  {/* CARGADORES VENDIDOS (+5 USD FIJOS C/U) */}
-                  <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-3 space-y-2">
-                    <label className="text-amber-300 font-black block">
-                      <i className="fa-solid fa-plug-circle-bolt mr-1.5"></i>Cargadores vendidos (+U$D 5 USD c/u)
-                    </label>
-                    {(parseInt(editandoVenta.cantidad) || 1) > 1 ? (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-300 text-[11px]">¿Cuántos cargadores vendiste ese día?</span>
-                        <input type="number" min="0" value={editandoVenta.cantidadCargadores} onChange={e => setEditandoVenta({...editandoVenta, cantidadCargadores: e.target.value})} className="w-20 bg-slate-950 border border-amber-500 rounded-lg px-2.5 py-1.5 text-amber-400 font-mono font-black text-center" />
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-2">
-                        <button type="button" onClick={() => setEditandoVenta({...editandoVenta, cantidadCargadores: 0})} className={`py-1.5 rounded-lg font-bold border transition ${(parseInt(editandoVenta.cantidadCargadores) || 0) === 0 ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>
-                          No (0 carg.)
-                        </button>
-                        <button type="button" onClick={() => setEditandoVenta({...editandoVenta, cantidadCargadores: 1})} className={`py-1.5 rounded-lg font-black border transition ${(parseInt(editandoVenta.cantidadCargadores) || 0) >= 1 ? 'bg-amber-600 text-white border-amber-400' : 'bg-slate-950 text-amber-400 border-amber-500/40'}`}>
-                          ⚡ Sí (+U$D 5)
-                        </button>
-                      </div>
-                    )}
-                  </div>
 
                   <label className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2.5 cursor-pointer text-[11px] text-slate-300">
                     <input type="checkbox" checked={!!editandoVenta.ajustarCobrar} onChange={e => setEditandoVenta({...editandoVenta, ajustarCobrar: e.target.checked})} className="accent-emerald-500" />
