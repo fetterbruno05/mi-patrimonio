@@ -169,6 +169,7 @@
       });
       const [buscadorGlobalAbierto, setBuscadorGlobalAbierto] = useState(false);
       const [busquedaGlobal, setBusquedaGlobal] = useState('');
+      const [clienteFicha, setClienteFicha] = useState(null);
       const [calcCuotas, setCalcCuotas] = useState({
         concepto: '',
         monto: '',
@@ -2499,9 +2500,16 @@
       const cambiarEstadoEquipoTaller = (idEquipo, nuevoEstado) => {
           const eq = (db.taller || []).find(e => e.id === idEquipo);
           if (!eq) return;
-          const tallerAc = (db.taller || []).map(e => e.id === idEquipo ? { ...e, estadoTaller: nuevoEstado } : e);
+          const tallerAc = (db.taller || []).map(e => e.id === idEquipo ? { ...e, estadoTaller: nuevoEstado, estadoTallerTs: Date.now() } : e);
           const log = generarLog('Cambió Estado en Taller', `${eq.modelo} pasó a "${nuevoEstado}".`);
           guardarEnNube({ ...db, taller: tallerAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+      };
+
+      const abrirFichaCliente = (origen, nombre, telefono = '') => {
+          const nomTrim = (nombre || '').trim();
+          const telLimpio = String(telefono || '').replace(/\D/g, '');
+          if (!nomTrim && !telLimpio) return;
+          setClienteFicha({ origen: origen || 'cliente', nombre: nomTrim, telefono: telLimpio });
       };
 
       const copiarComprobanteRecepcion = (item) => {
@@ -4279,7 +4287,35 @@
               });
           }
 
-          // 3. Reparaciones finalizadas pendientes de cobro
+        // 2B. Equipos "Listo / A retirar" hace 3 o más días (Plata frenada)
+          const tallerListos = (db.taller || []).filter(t => t.estadoTaller === 'Listo / A retirar' && calcularDiasPasados(t.estadoTallerTs || t.fechaTimestamp || t.id) >= 3);
+          if (tallerListos.length > 0) {
+              lista.push({
+                  id: 'taller_listos_sin_retirar',
+                  nivel: 'critico',
+                  icono: 'fa-box-open',
+                  titulo: `${tallerListos.length} ${tallerListos.length === 1 ? 'equipo listo sin retirar (+3d)' : 'equipos listos sin retirar (+3d)'}`,
+                  detalle: tallerListos.slice(0, 3).map(t => `${t.modelo} — ${t.origen === 'cliente' ? t.clienteNombre : t.gremio} (${calcularDiasPasados(t.estadoTallerTs || t.fechaTimestamp || t.id)}d)`).join(' • ') + (tallerListos.length > 3 ? ` y ${tallerListos.length - 3} más` : ''),
+                  accionLabel: 'Avisar / Cobrar',
+                  onClick: () => setVista('taller')
+              });
+          }
+
+          // 2C. Equipos en "Presupuesto pasado" hace 3 o más días (Sin respuesta)
+          const tallerPresup = (db.taller || []).filter(t => t.estadoTaller === 'Presupuesto pasado' && calcularDiasPasados(t.estadoTallerTs || t.fechaTimestamp || t.id) >= 3);
+          if (tallerPresup.length > 0) {
+              lista.push({
+                  id: 'taller_presupuesto_colgado',
+                  nivel: 'alerta',
+                  icono: 'fa-comment-dots',
+                  titulo: `${tallerPresup.length} ${tallerPresup.length === 1 ? 'presupuesto sin respuesta (+3d)' : 'presupuestos sin respuesta (+3d)'}`,
+                  detalle: tallerPresup.slice(0, 3).map(t => `${t.modelo} — ${t.origen === 'cliente' ? t.clienteNombre : t.gremio} (${calcularDiasPasados(t.estadoTallerTs || t.fechaTimestamp || t.id)}d)`).join(' • ') + (tallerPresup.length > 3 ? ` y ${tallerPresup.length - 3} más` : ''),
+                  accionLabel: 'Hacer seguimiento',
+                  onClick: () => setVista('taller')
+              });
+          }  
+        
+        // 3. Reparaciones finalizadas pendientes de cobro
           const repsSinCobrar = (db.reparacionesFin || []).filter(r => r.estadoCobro === 'pendiente');
           if (repsSinCobrar.length > 0) {
               const totalPendUSD = repsSinCobrar.reduce((acc, r) => acc + (parseFloat(r.montoAdeudadoRestante !== undefined ? r.montoAdeudadoRestante : r.montoCobrado) || 0), 0);
@@ -4349,7 +4385,34 @@
       }, [db.gastosFijos, db.taller, db.reparacionesFin, db.rmaProveedores, db.deudasCobrar, stockAgrupado, db.cotizacionDolar, monedaVisual, modoPrivado]);
       const resultadosBusquedaGlobal = useMemo(() => {
           const q = (busquedaGlobal || '').toLowerCase().trim();
-          if (q.length < 2) return { total: 0, taller: [], historial: [], ventas: [], stock: [], cobrar: [] };
+          if (q.length < 2) return { total: 0, clientes: [], taller: [], historial: [], ventas: [], stock: [], cobrar: [] };
+
+          // Unificar clientes y gremios que coincidan por nombre o teléfono
+          const mapaClientes = {};
+          const registrarClienteBusq = (origen, nombre, telefono, tipoRegistro) => {
+              const nom = (nombre || '').trim();
+              const tel = String(telefono || '').replace(/\D/g, '');
+              if (!nom && !tel) return;
+              if (!nom.toLowerCase().includes(q) && !tel.includes(q)) return;
+              const clave = origen === 'gremio'
+                  ? `gremio_${nom.toLowerCase()}`
+                  : (tel ? `cli_tel_${tel}` : `cli_nom_${nom.toLowerCase()}`);
+              if (!mapaClientes[clave]) {
+                  mapaClientes[clave] = { clave, origen, nombre: nom || tel, telefono: tel, enTaller: 0, historial: 0 };
+              } else {
+                  if (!mapaClientes[clave].telefono && tel) mapaClientes[clave].telefono = tel;
+                  if (nom.length > mapaClientes[clave].nombre.length) mapaClientes[clave].nombre = nom;
+              }
+              if (tipoRegistro === 'taller') mapaClientes[clave].enTaller += 1;
+              else mapaClientes[clave].historial += 1;
+          };
+
+          (db.taller || []).forEach(t => registrarClienteBusq(t.origen, t.origen === 'cliente' ? t.clienteNombre : t.gremio, t.clienteTelefono, 'taller'));
+          (db.reparacionesFin || []).forEach(r => {
+              const eq = r.equipoOriginal || {};
+              registrarClienteBusq(eq.origen, eq.origen === 'cliente' ? eq.clienteNombre : eq.gremio, eq.clienteTelefono, 'historial');
+          });
+          const clientes = Object.values(mapaClientes).slice(0, 6);
 
           const taller = (db.taller || []).filter(t =>
               (t.modelo || '').toLowerCase().includes(q) ||
@@ -4389,8 +4452,8 @@
           ).slice(0, 6);
 
           return {
-              total: taller.length + historial.length + ventas.length + stock.length + cobrar.length,
-              taller, historial, ventas, stock, cobrar
+              total: clientes.length + taller.length + historial.length + ventas.length + stock.length + cobrar.length,
+              clientes, taller, historial, ventas, stock, cobrar
           };
       }, [busquedaGlobal, db.taller, db.reparacionesFin, db.ventas, db.deudasCobrar, stockAgrupado]);
       
@@ -5669,10 +5732,13 @@
                                                 <option value="Sin solución" className="bg-slate-900 text-rose-400">❌ Sin solución</option>
                                               </select>
                                             </div>
-                                            <div className="flex items-center gap-2 text-xs font-bold text-cyan-400 mb-2.5">
-                                              <i className={`fa-solid ${iconoOrigen}`}></i>
-                                              <span>{item.origen === 'cliente' ? item.clienteNombre : item.gremio}</span>
-                                              {item.origen === 'cliente' && <span className="text-slate-500 font-normal text-[11px] ml-1 border-l border-slate-700 pl-2">{item.clienteTelefono}</span>}
+                                            <div className="flex items-center gap-2 text-xs font-bold text-cyan-400 mb-2.5 flex-wrap">
+                                              <button type="button" onClick={() => abrirFichaCliente(item.origen, item.origen === 'cliente' ? item.clienteNombre : item.gremio, item.clienteTelefono)} className="flex items-center gap-1.5 hover:text-white hover:underline transition text-left" title="Abrir ficha e historial completo de este cliente">
+                                                <i className={`fa-solid ${iconoOrigen}`}></i>
+                                                <span>{item.origen === 'cliente' ? item.clienteNombre : item.gremio}</span>
+                                                <span className="bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 px-1.5 py-0.2 rounded text-[9px] font-black uppercase no-underline">Ficha</span>
+                                              </button>
+                                              {item.origen === 'cliente' && <span className="text-slate-500 font-normal text-[11px] border-l border-slate-700 pl-2 font-mono">{item.clienteTelefono}</span>}
                                             </div>
                                             <div className="space-y-1.5 bg-slate-950 p-2.5 rounded-lg border border-slate-800/50 text-xs">
                                                 <p className="text-slate-300"><strong className="text-slate-500 uppercase text-[9px] mr-1">Falla:</strong> {item.falla}</p>
@@ -6072,7 +6138,13 @@
                                     <strong>Previamente abierto/manipulado:</strong> {item.detalleAbiertoPreviamente || 'Detectado al abrir el equipo.'}
                                   </p>
                                 )}
-                                <p className="text-[11px] text-slate-500 mt-0.5">Cliente: {item.equipoOriginal.origen === 'cliente' ? item.equipoOriginal.clienteNombre : item.equipoOriginal.gremio} • Fin: {item.fecha}</p>
+                                <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                  <span>Cliente:</span>
+                                  <button type="button" onClick={() => abrirFichaCliente(item.equipoOriginal.origen, item.equipoOriginal.origen === 'cliente' ? item.equipoOriginal.clienteNombre : item.equipoOriginal.gremio, item.equipoOriginal.clienteTelefono)} className="text-cyan-400 hover:text-white font-bold hover:underline transition" title="Ver ficha e historial completo">
+                                    {item.equipoOriginal.origen === 'cliente' ? item.equipoOriginal.clienteNombre : item.equipoOriginal.gremio}
+                                  </button>
+                                  <span>• Fin: {item.fecha}</span>
+                                </p>
                                 
                                 <div className="mt-2 flex gap-1.5 items-center flex-wrap">
                                     {esPendiente ? (
@@ -6312,7 +6384,10 @@
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <h4 className="font-black text-white text-sm sm:text-base">{eq.modelo}</h4>
                                     <span className="bg-slate-900 border border-slate-700 text-slate-300 px-2 py-0.5 rounded text-[10px] font-mono">IMEI: {eq.imei}</span>
-                                    <span className="text-xs font-bold text-cyan-400">{eq.origen === 'cliente' ? eq.clienteNombre : eq.gremio}</span>
+                                    <button type="button" onClick={() => abrirFichaCliente(eq.origen, eq.origen === 'cliente' ? eq.clienteNombre : eq.gremio, eq.clienteTelefono)} className="text-xs font-bold text-cyan-400 hover:text-white hover:underline transition flex items-center gap-1" title="Ver historial completo de este cliente">
+                                      <span>{eq.origen === 'cliente' ? eq.clienteNombre : eq.gremio}</span>
+                                      <i className="fa-solid fa-address-card text-[10px] opacity-80"></i>
+                                    </button>
                                     {eq.clienteTelefono && <span className="text-[11px] text-slate-500 font-mono">({eq.clienteTelefono})</span>}
                                   </div>
                                   <p className="text-[11px] text-slate-500 mt-0.5">Entregado el {item.fecha} • Arreglo: <strong className="text-slate-300">{eq.falla}</strong></p>
@@ -9464,6 +9539,210 @@
           </div>
           
           {/* MODALES DE EDICIÓN FLOTANTES */}
+
+          {clienteFicha && (() => {
+            const esGremio = clienteFicha.origen === 'gremio';
+            const nomTarget = (clienteFicha.nombre || '').toLowerCase().trim();
+            const telTarget = (clienteFicha.telefono || '').replace(/\D/g, '');
+
+            const coincidePersona = (orig, nom, tel) => {
+              if (esGremio) {
+                return orig === 'gremio' && (nom || '').toLowerCase().trim() === nomTarget;
+              }
+              if (orig !== 'cliente') return false;
+              const telItem = String(tel || '').replace(/\D/g, '');
+              const nomItem = (nom || '').toLowerCase().trim();
+              if (telTarget && telItem && telTarget === telItem) return true;
+              if (nomTarget && nomItem && nomTarget === nomItem) return true;
+              return false;
+            };
+
+            const enTaller = (db.taller || []).filter(t => coincidePersona(t.origen, t.origen === 'cliente' ? t.clienteNombre : t.gremio, t.clienteTelefono));
+            const historial = (db.reparacionesFin || []).filter(r => {
+              const eq = r.equipoOriginal || {};
+              return coincidePersona(eq.origen, eq.origen === 'cliente' ? eq.clienteNombre : eq.gremio, eq.clienteTelefono);
+            });
+
+            const telMostrar = telTarget || enTaller.find(t => t.clienteTelefono)?.clienteTelefono || historial.find(r => r.equipoOriginal?.clienteTelefono)?.equipoOriginal?.clienteTelefono || '';
+            const cuentaCobrarMatch = (db.deudasCobrar || []).find(d => (d.deudor || '').toLowerCase().trim() === nomTarget);
+
+            let gtiasVigentes = 0;
+            let totalFacturadoUSD = 0;
+            let totalPendienteTallerUSD = 0;
+
+            const historialEnriquecido = historial.map(r => {
+              const eq = r.equipoOriginal || {};
+              const diasPas = calcularDiasPasados(r.fechaTimestamp);
+              const esBat = esTextoBateria(eq.falla) || esTextoBateria(r.repuestoUsado);
+              const diasTot = r.diasGarantia !== undefined ? parseInt(r.diasGarantia) : (esBat ? 180 : 90);
+              const diasRest = diasTot - diasPas;
+              const vigente = diasTot > 0 && diasRest > 0;
+              if (vigente) gtiasVigentes += 1;
+              totalFacturadoUSD += parseFloat(r.montoCobrado) || 0;
+              if (r.estadoCobro === 'pendiente') {
+                totalPendienteTallerUSD += parseFloat(r.montoAdeudadoRestante !== undefined ? r.montoAdeudadoRestante : r.montoCobrado) || 0;
+              }
+              return { ...r, diasPas, diasTot, diasRest, vigente, esBat };
+            });
+
+            return (
+              <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-4 z-50 fade-in" onClick={() => setClienteFicha(null)}>
+                <div className="bg-slate-900 border-2 border-cyan-500/50 rounded-2xl p-5 max-w-2xl w-full space-y-4 shadow-2xl max-h-[88vh] flex flex-col" onClick={e => e.stopPropagation()}>
+                  {/* ENCABEZADO FICHA */}
+                  <div className="border-b border-slate-800 pb-3 flex justify-between items-start gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`w-8 h-8 rounded-xl flex items-center justify-center text-sm shrink-0 ${esGremio ? 'bg-amber-600/20 text-amber-400 border border-amber-500/40' : 'bg-cyan-600/20 text-cyan-400 border border-cyan-500/40'}`}>
+                          <i className={`fa-solid ${esGremio ? 'fa-building' : 'fa-user'}`}></i>
+                        </span>
+                        <h3 className="font-black text-white text-base sm:text-lg truncate">{clienteFicha.nombre || telMostrar}</h3>
+                        <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase border ${esGremio ? 'bg-amber-950/70 text-amber-300 border-amber-500/40' : 'bg-cyan-950/70 text-cyan-300 border-cyan-500/40'}`}>
+                          {esGremio ? 'Gremio / Mayorista' : 'Cliente Particular'}
+                        </span>
+                      </div>
+                      {telMostrar && (
+                        <div className="flex items-center gap-2 mt-1.5 text-xs text-slate-400 font-mono">
+                          <span><i className="fa-solid fa-phone text-slate-500 mr-1.5"></i>{telMostrar}</span>
+                          <button type="button" onClick={() => { navigator.clipboard.writeText(telMostrar); setCopiadoId('tel_ficha'); setTimeout(() => setCopiadoId(prev => prev === 'tel_ficha' ? null : prev), 2000); }} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white px-2 py-0.5 rounded text-[10px] font-sans font-bold transition">
+                            <i className={`fa-solid ${copiadoId === 'tel_ficha' ? 'fa-check text-emerald-400' : 'fa-copy'} mr-1`}></i>
+                            {copiadoId === 'tel_ficha' ? 'Copiado' : 'Copiar tel.'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <button type="button" onClick={() => setClienteFicha(null)} className="bg-slate-800 hover:bg-slate-700 text-slate-300 w-8 h-8 rounded-xl text-xs shrink-0"><i className="fa-solid fa-xmark"></i></button>
+                  </div>
+
+                  {/* 4 MÉTRICAS DEL CLIENTE */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                      <span className="text-[9px] font-bold text-cyan-400 uppercase block">En Taller Hoy</span>
+                      <span className="font-mono font-black text-white text-base">{enTaller.length}</span>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                      <span className="text-[9px] font-bold text-slate-400 uppercase block">Finalizados</span>
+                      <span className="font-mono font-black text-white text-base">{historialEnriquecido.length}</span>
+                    </div>
+                    <div className="bg-slate-950 border border-emerald-500/30 rounded-xl p-2.5">
+                      <span className="text-[9px] font-bold text-emerald-400 uppercase block">Gtías Vigentes</span>
+                      <span className="font-mono font-black text-emerald-400 text-base">{gtiasVigentes}</span>
+                    </div>
+                    <div className="bg-slate-950 border border-indigo-500/30 rounded-xl p-2.5">
+                      <span className="text-[9px] font-bold text-indigo-400 uppercase block">Histórico Fact.</span>
+                      <span className="font-mono font-black text-indigo-300 text-sm truncate block mt-0.5">{formatDinero(convertirParaMostrar(totalFacturadoUSD, 'USD'))}</span>
+                    </div>
+                  </div>
+
+                  {/* AVISO DE SALDO PENDIENTE EN TALLER O CUENTAS A COBRAR */}
+                  {(totalPendienteTallerUSD > 0.05 || cuentaCobrarMatch) && (
+                    <div className="bg-amber-950/35 border border-amber-500/50 rounded-xl p-2.5 flex flex-wrap justify-between items-center gap-2 text-xs">
+                      <div className="text-amber-200">
+                        <i className="fa-solid fa-circle-exclamation text-amber-400 mr-1.5"></i>
+                        {totalPendienteTallerUSD > 0.05 && <span>Saldo pendiente de pago en taller: <strong className="font-mono text-white">{formatDinero(convertirParaMostrar(totalPendienteTallerUSD, 'USD'))}</strong></span>}
+                        {totalPendienteTallerUSD > 0.05 && cuentaCobrarMatch && <span className="mx-1.5">•</span>}
+                        {cuentaCobrarMatch && <span>En Cuentas a Cobrar: <strong className="font-mono text-emerald-300">{formatDinero(convertirParaMostrar(cuentaCobrarMatch.monto, cuentaCobrarMatch.moneda || 'USD'))}</strong></span>}
+                      </div>
+                      {cuentaCobrarMatch && (
+                        <button type="button" onClick={() => { setDesgloseCobrarId(cuentaCobrarMatch.id); setVista('cobrar'); setClienteFicha(null); }} className="bg-amber-600 hover:bg-amber-500 text-white font-bold px-2.5 py-1 rounded-lg text-[10px]">Ver cuenta →</button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* CONTENIDO SCROLLEABLE: TALLER ACTIVO + HISTORIAL Y OBSERVACIONES */}
+                  <div className="flex-1 overflow-y-auto space-y-4 pr-1 hide-scrollbar">
+                    {enTaller.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-[10px] font-black text-cyan-400 uppercase tracking-wider"><i className="fa-solid fa-screwdriver-wrench mr-1.5"></i>Equipos en Taller Ahora ({enTaller.length})</p>
+                        {enTaller.map(t => (
+                          <div key={t.id} className="bg-slate-950 border border-cyan-500/40 rounded-xl p-3 space-y-2 text-xs">
+                            <div className="flex justify-between items-start gap-2 flex-wrap">
+                              <div>
+                                <p className="font-black text-white">{t.modelo} <span className="font-mono text-[10px] text-slate-400 font-normal ml-1">IMEI: {t.imei}</span></p>
+                                <p className="text-[11px] text-slate-300 mt-0.5"><strong>Falla:</strong> {t.falla}</p>
+                                {t.estadoVisual && <p className="text-[11px] text-slate-400"><strong>Obs. ingreso:</strong> {t.estadoVisual}</p>}
+                                {parseFloat(t.sena) > 0 && <p className="text-[11px] text-emerald-400 font-mono mt-0.5">Seña dejada: {formatDinero(convertirParaMostrar(t.sena, t.senaMoneda || 'ARS'))}</p>}
+                              </div>
+                              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                <span className="bg-cyan-950 text-cyan-300 border border-cyan-500/40 px-2 py-0.5 rounded text-[10px] font-bold">{t.estadoTaller || 'En revisión'} ({calcularDiasPasados(t.fechaTimestamp || t.id)}d)</span>
+                                <div className="flex gap-1">
+                                  <button type="button" onClick={() => descargarPDFRecepcion(t)} className="bg-purple-950 hover:bg-purple-800 text-purple-200 border border-purple-500/50 px-2 py-1 rounded text-[10px] font-bold"><i className="fa-solid fa-file-pdf text-rose-400 mr-1"></i>PDF</button>
+                                  <button type="button" onClick={() => { irAFinalizarEquipo(t); setClienteFicha(null); }} className="bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-1 rounded text-[10px] font-black">Finalizar</button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-wider"><i className="fa-solid fa-clock-rotate-left mr-1.5 text-teal-400"></i>Historial de Reparaciones y Garantías ({historialEnriquecido.length})</p>
+                      {historialEnriquecido.length === 0 ? (
+                        <p className="text-center text-slate-500 py-5 text-xs border border-dashed border-slate-800 rounded-xl">Todavía no tiene reparaciones finalizadas.</p>
+                      ) : historialEnriquecido.map(r => {
+                        const eq = r.equipoOriginal || {};
+                        return (
+                          <div key={r.id} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+                            <div className="flex justify-between items-start gap-2 flex-wrap">
+                              <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <p className="font-black text-white">{eq.modelo}</p>
+                                  <span className="font-mono text-[10px] text-slate-400 bg-slate-900 border border-slate-800 px-1.5 py-0.2 rounded">IMEI: {eq.imei}</span>
+                                  <span className="text-[10px] text-slate-500 font-mono">{r.fecha}</span>
+                                </div>
+                                <p className="text-[11px] text-slate-300 mt-1"><strong>Trabajo:</strong> {eq.falla}{r.repuestoUsado ? <span className="text-amber-400"> • Rep: {r.repuestoUsado}</span> : ''}</p>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span className="font-mono font-black text-cyan-400">{formatDinero(convertirParaMostrar(r.montoCobradoOriginal, r.monedaCobroOriginal, r.monedaCobroOriginal), r.monedaCobroOriginal)}</span>
+                                {r.diasTot === 0 ? (
+                                  <span className="bg-slate-800 text-slate-400 px-2 py-0.2 rounded text-[9px] font-bold">Sin garantía</span>
+                                ) : r.vigente ? (
+                                  <span className={`px-2 py-0.2 rounded text-[9px] font-black border ${r.diasRest <= 15 ? 'bg-rose-950 text-rose-300 border-rose-500/50' : 'bg-emerald-950 text-emerald-300 border-emerald-500/50'}`}>
+                                    Gtía vigente ({r.diasRest}d rest.)
+                                  </span>
+                                ) : (
+                                  <span className="bg-slate-900 text-slate-500 border border-slate-800 px-2 py-0.2 rounded text-[9px] font-bold">Gtía vencida</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* OBSERVACIONES PREVIAS Y ANTECEDENTES DE APERTURA */}
+                            {(eq.estadoVisual || r.abiertoPreviamente === 'si' || eq.reparadoAntesIngreso === 'si') && (
+                              <div className="bg-slate-900/80 border border-slate-800/80 rounded-lg p-2 space-y-1 text-[11px]">
+                                {eq.estadoVisual && <p className="text-slate-400"><strong className="text-slate-500 uppercase text-[9px] mr-1">Obs. ingreso:</strong>{eq.estadoVisual}</p>}
+                                {(r.abiertoPreviamente === 'si' || eq.reparadoAntesIngreso === 'si') && (
+                                  <p className="text-amber-300 font-bold">
+                                    <i className="fa-solid fa-triangle-exclamation text-amber-400 mr-1"></i>
+                                    Venía manipulado / abierto previamente{r.detalleAbiertoPreviamente || eq.detalleReparadoIngreso ? `: ${r.detalleAbiertoPreviamente || eq.detalleReparadoIngreso}` : ''}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {r.historialGarantia && r.historialGarantia.length > 0 && (
+                              <div className="bg-teal-950/30 border border-teal-500/30 rounded-lg p-2 text-[11px] space-y-0.5">
+                                <p className="text-[9px] font-black text-teal-400 uppercase">Ingresos previos por garantía:</p>
+                                {r.historialGarantia.map(h => (
+                                  <p key={h.id} className="text-slate-300">• <strong>{h.fecha}:</strong> {h.motivo} ({h.solucion})</p>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex justify-end gap-1.5 pt-1">
+                              <button type="button" onClick={() => descargarPDFGarantia(r)} className="bg-purple-950 hover:bg-purple-800 text-purple-200 border border-purple-500/50 px-2.5 py-1 rounded-lg text-[10px] font-bold transition">
+                                <i className="fa-solid fa-file-pdf text-rose-400 mr-1"></i>PDF Garantía
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+          
           {buscadorGlobalAbierto && (
             <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-xs flex items-start justify-center p-4 pt-12 sm:pt-16 z-50 fade-in" onClick={() => setBuscadorGlobalAbierto(false)}>
               <div className="bg-slate-900 border-2 border-cyan-500/50 rounded-2xl p-4 max-w-xl w-full space-y-3 shadow-2xl max-h-[82vh] flex flex-col" onClick={e => e.stopPropagation()}>
@@ -9483,6 +9762,28 @@
                     <p className="text-center text-slate-400 text-xs py-8">Sin coincidencias para "<strong>{busquedaGlobal}</strong>".</p>
                   ) : (
                     <>
+                      
+                      {resultadosBusquedaGlobal.clientes && resultadosBusquedaGlobal.clientes.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[10px] font-black text-purple-300 uppercase tracking-wider px-1"><i className="fa-solid fa-address-card mr-1"></i>Fichas de Clientes / Gremios ({resultadosBusquedaGlobal.clientes.length})</p>
+                          {resultadosBusquedaGlobal.clientes.map(cli => (
+                            <button key={cli.clave} type="button" onClick={() => { abrirFichaCliente(cli.origen, cli.nombre, cli.telefono); setBuscadorGlobalAbierto(false); }} className="w-full text-left bg-purple-950/30 hover:bg-purple-950/60 border border-purple-500/40 hover:border-purple-400 rounded-xl p-2.5 flex justify-between items-center gap-2 text-xs transition">
+                              <div className="min-w-0">
+                                <p className="font-black text-white truncate flex items-center gap-1.5">
+                                  <i className={`fa-solid ${cli.origen === 'gremio' ? 'fa-building text-amber-400' : 'fa-user text-cyan-400'} text-[11px]`}></i>
+                                  <span>{cli.nombre}</span>
+                                  {cli.telefono && <span className="font-mono text-[10px] text-slate-400 font-normal">({cli.telefono})</span>}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                  {cli.enTaller > 0 ? `${cli.enTaller} en taller ahora • ` : ''}{cli.historial} {cli.historial === 1 ? 'reparación histórica' : 'reparaciones históricas'}
+                                </p>
+                              </div>
+                              <span className="bg-purple-600 text-white font-black px-2.5 py-1 rounded-lg text-[10px] shrink-0">Ver Ficha →</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      
                       {resultadosBusquedaGlobal.taller.length > 0 && (
                         <div className="space-y-1.5">
                           <p className="text-[10px] font-black text-cyan-400 uppercase tracking-wider px-1"><i className="fa-solid fa-microchip mr-1"></i>Taller Activo ({resultadosBusquedaGlobal.taller.length})</p>
@@ -10166,7 +10467,8 @@
                   senaMetodo: editandoTaller.origen === 'cliente' && (parseFloat(editandoTaller.sena) || 0) > 0 ? (editandoTaller.senaMetodo || 'Efectivo') : '',
                   reparadoAntesIngreso: editandoTaller.origen === 'cliente' ? (editandoTaller.reparadoAntesIngreso || 'no') : '',
                   detalleReparadoIngreso: editandoTaller.origen === 'cliente' && editandoTaller.reparadoAntesIngreso === 'si' ? (editandoTaller.detalleReparadoIngreso || '').trim() : '',
-                  estadoTaller: editandoTaller.estadoTaller || 'En revisión'
+                  estadoTaller: editandoTaller.estadoTaller || 'En revisión',
+                  estadoTallerTs: (t.estadoTaller || 'En revisión') !== (editandoTaller.estadoTaller || 'En revisión') ? Date.now() : (t.estadoTallerTs || t.fechaTimestamp || t.id)
                 } : t);
                 const log = generarLog('Editó Equipo en Taller', `Actualizó datos de ${editandoTaller.modelo} (IMEI: ${editandoTaller.imei}).`, editandoTaller);
                 guardarEnNube({ ...db, taller: tallerAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
