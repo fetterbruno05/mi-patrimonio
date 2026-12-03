@@ -426,6 +426,28 @@ export const descargarPDFGarantia = (item) => {
     y += halH + 8;
   }
 
+  if (Array.isArray(item.checklistEntrega) && item.checklistEntrega.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(6, 95, 70);
+    doc.text('CONTROL DE CALIDAD VERIFICADO AL ENTREGAR', 15, y);
+    const txtChecks = item.checklistEntrega.map(c => `[OK] ${c}`).join('    •    ');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.4);
+    const chkLines = doc.splitTextToSize(txtChecks, 168);
+    const chkH = Math.max(10.5, chkLines.length * 4.6 + 5.5);
+    if (y + chkH + 22 > 266) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.setFillColor(240, 253, 244);
+    doc.setDrawColor(134, 239, 172);
+    doc.roundedRect(15, y + 2.5, 180, chkH, 2.5, 2.5, 'FD');
+    doc.setTextColor(22, 101, 52);
+    doc.text(chkLines, 20, y + 8);
+    y += chkH + 8;
+  }
+  
   doc.setFillColor(236, 253, 245);
   doc.setDrawColor(110, 231, 183);
   doc.roundedRect(15, y, 180, 15, 2.5, 2.5, 'FD');
