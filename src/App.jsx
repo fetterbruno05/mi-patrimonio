@@ -1,11 +1,6 @@
 import React, { useState, useEffect, useMemo, Component, useRef } from 'react';
-import { createClient } from '@supabase/supabase-js';
-import { jsPDF } from 'jspdf';
-
-if (typeof window !== 'undefined') {
-  window.supabase = { createClient };
-  window.jspdf = { jsPDF };
-}
+import { supaClient } from './lib/supabase.js';
+import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as generarPDFGarantia, descargarPDFLiquidacion as generarPDFLiquidacion, descargarPDFCierreMensual as generarPDFCierreMensual } from './utils/pdf.js';
 
     class ErrorBoundary extends Component {
       constructor(props) { super(props); this.state = { hasError: false, errorInfo: null }; }
@@ -26,20 +21,13 @@ if (typeof window !== 'undefined') {
       }
     }
 
-    const SUPABASE_URL = "https://nbluvlbsuvmkcaflmjei.supabase.co";
-    const SUPABASE_KEY = "sb_publishable_IuVcRy48mLa5P02gRC7B_Q_tI3C6Wuk";
-    
-    let supaClient = null;
-    try {
-      if (window.supabase) supaClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-    } catch (err) { console.error("Error iniciando Supabase:", err); }
-
     const DB_TEMPLATE = { 
         cotizacionDolar: 1500, fechaUltimaCotizacion: '',
         activos: [], gastosFijos: [], gastosPuntuales: [], 
         deudas: [], deudasPagadas: [], deudasCobrar: [], 
         historialPatrimonio: [],
         configComercial: null,
+        registroIngresos: [],
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
         historiaConceptos: [], historiaStock: [], historiaGremios: ['iConnecture'], 
         historiaMetodosPago: ['Efectivo', 'Transferencia'], historiaProveedores: ['Proveedor Principal'],
@@ -84,7 +72,7 @@ if (typeof window !== 'undefined') {
       const [monedaVisual, setMonedaVisual] = useState('USD'); 
       const [modoPrivado, setModoPrivado] = useState(false); 
 
-      const [nuevoActivo, setNuevoActivo] = useState({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '' });
+      const [nuevoActivo, setNuevoActivo] = useState({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '', supervisadaARCA: true });
       const [revisionTnaCola, setRevisionTnaCola] = useState([]);
       const [revisionTnaForm, setRevisionTnaForm] = useState({ cambio: false, nuevaTna: '', saldoReal: '' });
       const [nuevaTransferencia, setNuevaTransferencia] = useState({ origenId: '', destinoId: '', monto: '', moneda: 'ARS' });
@@ -250,6 +238,7 @@ if (typeof window !== 'undefined') {
         deudasPagadas: Array.isArray(payload.deudasPagadas) ? payload.deudasPagadas.filter(Boolean) : [],
         historialPatrimonio: Array.isArray(payload.historialPatrimonio) ? payload.historialPatrimonio.filter(Boolean) : [],
         configComercial: payload.configComercial && typeof payload.configComercial === 'object' ? payload.configComercial : null,
+        registroIngresos: Array.isArray(payload.registroIngresos) ? payload.registroIngresos.filter(Boolean) : [],
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
         stock: Array.isArray(payload.stock) ? payload.stock.filter(Boolean).map(s => {
             if (s.moneda === 'ARS') {
@@ -597,6 +586,7 @@ if (typeof window !== 'undefined') {
               deudasPagadas: Array.isArray(d.deudasPagadas) ? d.deudasPagadas.filter(Boolean) : [],
               historialPatrimonio: Array.isArray(d.historialPatrimonio) ? d.historialPatrimonio.filter(Boolean) : [],
               configComercial: d.configComercial && typeof d.configComercial === 'object' ? d.configComercial : null,
+              registroIngresos: Array.isArray(d.registroIngresos) ? d.registroIngresos.filter(Boolean) : [],
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
               stock: Array.isArray(d.stock) ? d.stock.filter(Boolean) : [],
               ventas: Array.isArray(d.ventas) ? d.ventas.filter(Boolean) : [],
@@ -640,6 +630,45 @@ if (typeof window !== 'undefined') {
           return Math.floor((Date.now() - timestamp) / (1000 * 60 * 60 * 24)); 
       };
 
+      const esWalletSupervisadaARCA = (w) => {
+          if (!w || w.tipo === 'activo') return false;
+          if (w.supervisadaARCA !== undefined) return !!w.supervisadaARCA;
+          const nom = (w.nombre || '').toLowerCase();
+          if (/(efectivo|cash|mano|fisic|físic|billete|caja|cueva|usdt|cripto)/i.test(nom)) return false;
+          if (/(mercado|mp\b|uala|ualá|brubank|banco|galicia|santander|bbva|macro|nacion|nación|provincia|icbc|naranja|personal|modo|lemon|bna|cuenta|transf)/i.test(nom)) return true;
+          return false;
+      };
+
+      useEffect(() => {
+          const onKeyDown = (e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                  if (!sesion) return;
+                  e.preventDefault();
+                  setBuscadorGlobalAbierto(prev => !prev);
+              } else if (e.key === 'Escape') {
+                  setBuscadorGlobalAbierto(false);
+                  setClienteFicha(null);
+                  setArqueoAbierto(false);
+                  setLiquidandoActivo(null);
+                  setEditandoActivo(null);
+                  setEditandoFijo(null);
+                  setEditandoDeudaPagada(null);
+                  setEditandoDeuda(null);
+                  setEditandoDeudaCobrar(null);
+                  setEditandoStock(null);
+                  setEditandoRepHist(null);
+                  setEditandoTaller(null);
+                  setEditandoVenta(null);
+                  setEditandoGastoPuntual(null);
+                  setModalRegistroActividad(null);
+                  setBackupParaRestaurar(null);
+                  setMenuAbierto(false);
+              }
+          };
+          window.addEventListener('keydown', onKeyDown);
+          return () => window.removeEventListener('keydown', onKeyDown);
+      }, [sesion]);
+      
       const esTextoBateria = (texto) => {
           if (!texto) return false;
           const t = texto.toLowerCase();
@@ -743,12 +772,13 @@ if (typeof window !== 'undefined') {
           moneda: nuevoActivo.moneda,
           tipo: nuevoActivo.tipo,
           tna: tnaNum,
+          supervisadaARCA: nuevoActivo.tipo === 'billetera' ? !!nuevoActivo.supervisadaARCA : false,
           ultimoDiaInteres: tnaNum > 0 ? fechaHoyLocalISO() : null,
           tsUltimaRevisionTna: tnaNum > 0 ? Date.now() : null
         };
         const log = generarLog('Creó Billetera/Activo', `Creó ${item.tipo}: "${item.nombre}" con saldo inicial de ${item.monto} ${item.moneda}${tnaNum > 0 ? ` (TNA ${tnaNum}%)` : ''}`, item);
         guardarEnNube({ ...db, activos: [item, ...db.activos], actividad: [log, ...(db.actividad || [])].slice(0, 500) });
-        setNuevoActivo({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '' });
+        setNuevoActivo({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '', supervisadaARCA: true });
       };
 
       const confirmarRevisionTnaSemanal = (e, huboCambio) => {
@@ -944,7 +974,22 @@ if (typeof window !== 'undefined') {
         const activosFinales = activosConIngreso.filter(a => a.id !== liquidandoActivo.id);
 
         const log = generarLog('Liquidó Activo Físico', `Vendió "${liquidandoActivo.nombre}" (declarado: ${liquidandoActivo.monto} ${liquidandoActivo.moneda}) por ${montoReal} ${monReal} (${txtDiff}). Ingresó a "${walletDest.nombre}".`, { activo: liquidandoActivo, montoReal, monReal, destino: walletDest.nombre });
-        guardarEnNube({ ...db, activos: activosFinales, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        const tsLiqNow = Date.now();
+        const regIngresoLiq = {
+          id: tsLiqNow,
+          fechaTimestamp: tsLiqNow,
+          fecha: new Date().toLocaleDateString('es-AR'),
+          origen: `Liquidación: ${liquidandoActivo.nombre}`,
+          concepto: 'Venta de activo físico',
+          monto: montoReal,
+          moneda: monReal,
+          montoUSD: valRealUSD,
+          destinoTipo: 'billetera',
+          walletId: walletDest.id,
+          walletNombre: walletDest.nombre,
+          supervisadaARCA: esWalletSupervisadaARCA(walletDest)
+        };
+        guardarEnNube({ ...db, activos: activosFinales, registroIngresos: [regIngresoLiq, ...(db.registroIngresos || [])], actividad: [log, ...(db.actividad || [])].slice(0, 500) });
         setLiquidandoActivo(null);
       };
       
@@ -1428,7 +1473,23 @@ if (typeof window !== 'undefined') {
         }
 
         const log = generarLog('Registró Cobro', `Liquidó ${cobroFisico} ${cobroDeudaActivo.monedaCobro}${etqImp} de "${itemDeuda.deudor}". ${textoLogDestino}.`);
-        guardarEnNube({ ...db, activos: activosAc, deudas: deudasPagarAc, deudasPagadas: deudasPagadasAc, deudasCobrar: deudasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        const walletDestObj = dest === 'billetera' ? activosAc.find(w => w.id === parseInt(cobroDeudaActivo.walletId)) : null;
+        const tsCobroNow = Date.now();
+        const regIngresoCobro = {
+          id: tsCobroNow,
+          fechaTimestamp: tsCobroNow,
+          fecha: new Date().toLocaleDateString('es-AR'),
+          origen: itemDeuda.deudor,
+          concepto: itemDeuda.motivo,
+          monto: cobroFisico,
+          moneda: cobroDeudaActivo.monedaCobro,
+          montoUSD: aUSDBase(cobroFisico, cobroDeudaActivo.monedaCobro, db.cotizacionDolar),
+          destinoTipo: dest,
+          walletId: walletDestObj ? walletDestObj.id : null,
+          walletNombre: walletDestObj ? walletDestObj.nombre : (dest === 'proveedor' ? 'Directo a Proveedor' : 'Pago Externo'),
+          supervisadaARCA: walletDestObj ? esWalletSupervisadaARCA(walletDestObj) : false
+        };
+        guardarEnNube({ ...db, activos: activosAc, deudas: deudasPagarAc, deudasPagadas: deudasPagadasAc, deudasCobrar: deudasAc, registroIngresos: [regIngresoCobro, ...(db.registroIngresos || [])], actividad: [log, ...(db.actividad || [])].slice(0, 500) });
         setCobroDeudaActivo({ idDeuda: null, destinoTipo: 'billetera', walletId: '', deudaProveedorId: '', imputacion: 'proporcional', montoCobro: '', monedaCobro: 'ARS' });
       };
 
@@ -1592,246 +1653,6 @@ if (typeof window !== 'undefined') {
         setTimeout(() => setCopiadoId(prev => (prev === 'liq_global' ? null : prev)), 2500);
       };
 
-      const descargarPDFLiquidacion = (cuentasSel, tituloDoc = 'LIQUIDACIÓN GLOBAL DEL NEGOCIO') => {
-        if (!window.jspdf || !window.jspdf.jsPDF) return alert('No se cargó el generador de PDF. Recargá la página e intentá de nuevo.');
-        if (!cuentasSel || cuentasSel.length === 0) return alert('Seleccioná al menos una cuenta para generar el PDF.');
-
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-        const fechaHoy = new Date().toLocaleDateString('es-AR');
-        const coti = parseFloat(db.cotizacionDolar) || 1500;
-        const esGlobal = cuentasSel.length > 1;
-        const nroLiq = String(Date.now()).slice(-6);
-
-        const fmtMon = (val, mon) => {
-          const n = parseFloat(val) || 0;
-          return mon === 'ARS'
-            ? `$ ${Math.round(n).toLocaleString('es-AR')} ARS`
-            : `U$D ${redondear(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        };
-
-        let totUSD = 0; let totRepUSD = 0; let totGanUSD = 0;
-        cuentasSel.forEach(d => {
-          const dg = calcularDesgloseGananciaDeuda(d);
-          totUSD += dg.totalUSD;
-          totRepUSD += dg.repuestosUSD;
-          totGanUSD += dg.gananciaUSD;
-        });
-
-        // ENCABEZADO VIOLETA OSCURO ESTILO ICONNECTURE
-        doc.setFillColor(46, 16, 101);
-        doc.rect(0, 0, 210, 36, 'F');
-        doc.setFillColor(147, 51, 234);
-        doc.rect(0, 36, 210, 1.5, 'F');
-
-        doc.setTextColor(255, 255, 255);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(14.5);
-        doc.text(esGlobal ? 'RESUMEN DE LIQUIDACIÓN GLOBAL' : 'RESUMEN DE LIQUIDACIÓN', 15, 13);
-        doc.setFontSize(8.5);
-        doc.setTextColor(216, 180, 254);
-        doc.text('ICONNECTURE  •  SERVICIO TÉCNICO Y VENTAS', 15, 20);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(241, 245, 249);
-        doc.text('Instagram: @iconnecture   |   WhatsApp: 341 366-3882', 15, 28);
-
-        doc.setTextColor(255, 255, 255);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(10.5);
-        doc.text(`LIQUIDACIÓN N° #${nroLiq}`, 195, 13.5, { align: 'right' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.8);
-        doc.setTextColor(216, 180, 254);
-        doc.text(`Fecha: ${fechaHoy}`, 195, 20.5, { align: 'right' });
-        doc.text(`Dólar referencia: $ ${coti.toLocaleString('es-AR')}`, 195, 27.5, { align: 'right' });
-
-        // TARJETAS RESUMEN SUPERIORES (TOTAL | GANANCIA NETA | REPUESTOS)
-        let y = 45;
-        const totARS = Math.round(totUSD * coti);
-        const ganARS = Math.round(totGanUSD * coti);
-        const repARS = Math.round(totRepUSD * coti);
-
-        doc.setFillColor(236, 253, 245);
-        doc.setDrawColor(110, 231, 183);
-        doc.roundedRect(15, y, 58, 24, 2.5, 2.5, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.5);
-        doc.setTextColor(6, 95, 70);
-        doc.text('TOTAL A LIQUIDAR', 44, y + 6.5, { align: 'center' });
-        doc.setFontSize(11);
-        doc.setTextColor(4, 120, 87);
-        doc.text(`U$D ${redondear(totUSD).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 44, y + 14, { align: 'center' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
-        doc.setTextColor(51, 65, 85);
-        doc.text(`$ ${totARS.toLocaleString('es-AR')} ARS`, 44, y + 20, { align: 'center' });
-
-        doc.setFillColor(240, 249, 255);
-        doc.setDrawColor(125, 211, 252);
-        doc.roundedRect(76, y, 58, 24, 2.5, 2.5, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.5);
-        doc.setTextColor(7, 89, 133);
-        doc.text('GANANCIA NETA / COMISIONES', 105, y + 6.5, { align: 'center' });
-        doc.setFontSize(11);
-        doc.setTextColor(3, 105, 161);
-        doc.text(`U$D ${redondear(totGanUSD).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 105, y + 14, { align: 'center' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
-        doc.setTextColor(51, 65, 85);
-        doc.text(`$ ${ganARS.toLocaleString('es-AR')} ARS`, 105, y + 20, { align: 'center' });
-
-        doc.setFillColor(255, 251, 235);
-        doc.setDrawColor(252, 211, 77);
-        doc.roundedRect(137, y, 58, 24, 2.5, 2.5, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.5);
-        doc.setTextColor(146, 64, 14);
-        doc.text('REPUESTOS (PROVEEDOR)', 166, y + 6.5, { align: 'center' });
-        doc.setFontSize(11);
-        doc.setTextColor(180, 83, 9);
-        doc.text(`U$D ${redondear(totRepUSD).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 166, y + 14, { align: 'center' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
-        doc.setTextColor(51, 65, 85);
-        doc.text(`$ ${repARS.toLocaleString('es-AR')} ARS`, 166, y + 20, { align: 'center' });
-
-        y += 33;
-
-        const asegurarEspacio = (altoReq) => {
-          if (y + altoReq > 270) {
-            doc.addPage();
-            y = 18;
-          }
-        };
-
-        // DESGLOSE DETALLADO CUENTA POR CUENTA
-        cuentasSel.forEach(item => {
-          const monBase = item.moneda || 'USD';
-          const saldoNum = parseFloat(item.monto) || 0;
-          const desg = calcularDesgloseGananciaDeuda(item);
-          const movs = Array.isArray(item.movimientos) && item.movimientos.length > 0 ? [...item.movimientos].reverse() : [];
-
-          asegurarEspacio(26);
-          doc.setFillColor(245, 243, 255);
-          doc.setDrawColor(196, 181, 253);
-          doc.roundedRect(15, y, 180, 12, 2, 2, 'FD');
-          doc.setFillColor(107, 33, 168);
-          doc.rect(15, y, 2.5, 12, 'F');
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(46, 16, 101);
-          doc.text(`${item.deudor} — ${item.motivo}`, 20, y + 5.2);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.8);
-          doc.setTextColor(100, 116, 139);
-          const subDesgTxt = desg.repuestosUSD > 0.01
-            ? `Repuestos: U$D ${desg.repuestosUSD} | Ganancia: U$D ${desg.gananciaUSD}`
-            : `Fijado en ${monBase}`;
-          doc.text(subDesgTxt, 20, y + 9.8);
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(4, 120, 87);
-          doc.text(fmtMon(saldoNum, monBase), 191, y + 5.5, { align: 'right' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.5);
-          doc.setTextColor(71, 85, 105);
-          const eqSubTxt = monBase === 'USD' ? `($ ${Math.round(desg.totalUSD * coti).toLocaleString('es-AR')} ARS)` : `(U$D ${redondear(desg.totalUSD)} USD)`;
-          doc.text(eqSubTxt, 191, y + 9.8, { align: 'right' });
-
-          y += 15;
-
-          if (movs.length === 0) {
-            asegurarEspacio(10);
-            doc.setFont('helvetica', 'italic');
-            doc.setFontSize(8.2);
-            doc.setTextColor(100, 116, 139);
-            doc.text('Saldo acumulado sin desglose de ítems individuales.', 20, y + 4);
-            y += 10;
-          } else {
-            movs.forEach(m => {
-              const monMov = m.moneda || 'USD';
-              const valMov = m.monto !== undefined ? m.monto : m.montoUSD;
-              const infoM = calcularDesgloseMovCobrar(item, m);
-              const esAbono = m.tipo === 'abono';
-
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(8.3);
-              const titLines = doc.splitTextToSize(`${m.fecha || '-'}  |  ${m.titulo || 'Movimiento'}`, 132);
-              doc.setFont('helvetica', 'normal');
-              doc.setFontSize(7.5);
-              let detStr = (m.detalle || '').replace(/[^\x20-\x7E\u00C0-\u024F•$%\-+().,:/ ]/g, '').trim();
-              if (!esAbono && infoM.repUSD > 0.01) {
-                detStr = `${detStr ? detStr + '  |  ' : ''}Repuesto: U$D ${redondear(infoM.repUSD)} / Ganancia: U$D ${redondear(infoM.ganUSD)}`;
-              }
-              const detLines = detStr ? doc.splitTextToSize(detStr, 132) : [];
-              const filaH = Math.max(9.5, (titLines.length * 4) + (detLines.length * 3.6) + 4);
-
-              asegurarEspacio(filaH + 2);
-              doc.setFillColor(esAbono ? 255 : 248, esAbono ? 241 : 250, esAbono ? 242 : 252);
-              doc.setDrawColor(226, 232, 240);
-              doc.roundedRect(17, y, 178, filaH, 1.5, 1.5, 'FD');
-
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(8.3);
-              doc.setTextColor(15, 23, 42);
-              doc.text(titLines, 20, y + 4.5);
-
-              if (detLines.length > 0) {
-                doc.setFont('helvetica', 'normal');
-                doc.setFontSize(7.5);
-                doc.setTextColor(100, 116, 139);
-                doc.text(detLines, 20, y + 4.5 + (titLines.length * 4));
-              }
-
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(8.8);
-              doc.setTextColor(esAbono ? 190 : 4, esAbono ? 18 : 120, esAbono ? 60 : 87);
-              doc.text(`${esAbono ? '-' : '+'}${fmtMon(valMov, monMov)}`, 192, y + 5.2, { align: 'right' });
-
-              y += filaH + 1.8;
-            });
-            y += 4;
-          }
-        });
-
-        // BLOQUE FINAL DE FIRMA Y PIE
-        if (y > 235) {
-          doc.addPage();
-          y = 20;
-        }
-        const yFirma = Math.max(y + 24, 258);
-        doc.setFont('times', 'italic');
-        doc.setFontSize(22);
-        doc.setTextColor(15, 15, 20);
-        doc.text('iConnecture', 55, yFirma - 1.8, { align: 'center' });
-
-        doc.setLineWidth(0.2);
-        doc.setDrawColor(148, 163, 184);
-        doc.line(25, yFirma, 85, yFirma);
-        doc.line(125, yFirma, 185, yFirma);
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.5);
-        doc.setTextColor(100, 116, 139);
-        doc.text('Firma Responsable • iConnecture', 55, yFirma + 5.5, { align: 'center' });
-        doc.text('Recibido / Conformidad', 155, yFirma + 5.5, { align: 'center' });
-
-        doc.setDrawColor(226, 232, 240);
-        doc.line(15, 277, 195, 277);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
-        doc.setTextColor(88, 28, 135);
-        doc.text('iConnecture  •  Instagram: @iconnecture  •  WhatsApp: 341 366-3882', 105, 283, { align: 'center' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(148, 163, 184);
-        doc.text(`Liquidación digital #${nroLiq} generada el ${fechaHoy} — Cotización ref. $${coti}.`, 105, 288.5, { align: 'center' });
-
-        const nomArch = esGlobal ? `Liquidacion_Global_iConnecture_${fechaHoy.replace(/\//g, '-')}.pdf` : `Liquidacion_${limpiarNombreArchivoPDF(tituloDoc)}_${fechaHoy.replace(/\//g, '-')}.pdf`;
-        doc.save(nomArch);
-      };
       const eliminarDeudaCobrar = (itemDeuda) => {
         if(window.confirm(`¿Estás seguro de eliminar la deuda de ${itemDeuda.deudor} sin recuperar la plata a ninguna billetera?`)){
             const log = generarLog('Eliminó Cuenta a Cobrar', `Borró la deuda de "${itemDeuda.deudor}" (Incobrable).`, itemDeuda);
@@ -1839,6 +1660,8 @@ if (typeof window !== 'undefined') {
         }
       };
 
+      const descargarPDFLiquidacion = (cuentasSel, tituloDoc = 'LIQUIDACIÓN GLOBAL DEL NEGOCIO') => generarPDFLiquidacion(cuentasSel, tituloDoc, { cotizacionDolar: db.cotizacionDolar, calcularDesgloseGananciaDeuda, calcularDesgloseMovCobrar });
+      
       const eliminarMovimientoCobrar = (itemDeuda, mov, idxMov) => {
         const monDeuda = itemDeuda.moneda || 'USD';
         const monMov = mov.moneda || 'USD';
@@ -2640,512 +2463,9 @@ if (typeof window !== 'undefined') {
           setTimeout(() => setCopiadoId(prev => (prev === `gtia_${item.id}` ? null : prev)), 2500);
       };
 
-      const limpiarNombreArchivoPDF = (txt) => (txt || 'equipo').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30);
-
-      const descargarPDFRecepcion = (item) => {
-          if (!window.jspdf || !window.jspdf.jsPDF) return alert('No se cargó el generador de PDF. Recargá la página e intentá de nuevo.');
-          const { jsPDF } = window.jspdf;
-          const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-
-          const nroOrden = String(item.id).slice(-6);
-          const fechaIng = new Date(item.fechaTimestamp || item.id).toLocaleDateString('es-AR');
-          const nombreCli = item.origen === 'cliente' ? (item.clienteNombre || 'Cliente Particular') : (item.gremio || 'Gremio');
-          const monPres = item.presupuestoMoneda || 'ARS';
-          const presTexto = item.presupuesto
-              ? (monPres === 'USD' ? `U$D ${redondear(parseFloat(item.presupuesto)).toLocaleString('es-AR')} USD` : `$ ${Math.round(parseFloat(item.presupuesto)).toLocaleString('es-AR')} ARS`)
-              : 'A confirmar tras diagnóstico';
-
-          // ENCABEZADO PROFESIONAL VIOLETA OSCURO CON CONTACTO
-          doc.setFillColor(46, 16, 101);
-          doc.rect(0, 0, 210, 36, 'F');
-          doc.setFillColor(147, 51, 234);
-          doc.rect(0, 36, 210, 1.5, 'F');
-
-          doc.setTextColor(255, 255, 255);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(15.5);
-          doc.text('COMPROBANTE DE RECEPCIÓN', 15, 13);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8.5);
-          doc.setTextColor(216, 180, 254);
-          doc.text('ICONNECTURE  •  SERVICIO TÉCNICO ESPECIALIZADO', 15, 20);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(241, 245, 249);
-          doc.text('Instagram: @iconnecture   |   WhatsApp: 341 366-3882', 15, 28);
-
-          doc.setTextColor(255, 255, 255);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(11);
-          doc.text(`ORDEN N° #${nroOrden}`, 195, 14, { align: 'right' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(9);
-          doc.setTextColor(216, 180, 254);
-          doc.text(`Fecha de ingreso: ${fechaIng}`, 195, 22, { align: 'right' });
-
-          // TARJETAS DE CLIENTE Y EQUIPO
-          doc.setFillColor(248, 250, 252);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(15, 45, 87, 34, 3, 3, 'FD');
-          doc.roundedRect(108, 45, 87, 34, 3, 3, 'FD');
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(107, 33, 168);
-          doc.text('DATOS DEL CLIENTE', 20, 52);
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-          doc.text(doc.splitTextToSize(nombreCli, 77)[0], 20, 60);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(9.5);
-          doc.setTextColor(71, 85, 105);
-          doc.text(item.origen === 'cliente' ? `Teléfono: ${item.clienteTelefono || 'No registrado'}` : 'Cuenta Mayorista / Gremio', 20, 67);
-          doc.setFontSize(8.5);
-          doc.setTextColor(100, 116, 139);
-          doc.text(item.origen === 'cliente' ? 'Tipo: Cliente Particular' : 'Tipo: Gremio', 20, 74);
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(107, 33, 168);
-          doc.text('DATOS DEL EQUIPO', 113, 52);
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-          doc.text(doc.splitTextToSize(item.modelo || '-', 77)[0], 113, 60);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(51, 65, 85);
-          doc.text(`IMEI: ${item.imei || '-'}`, 113, 67);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(100, 116, 139);
-          doc.text(`Estado actual: ${item.estadoTaller || 'En revisión'}`, 113, 74);
-
-          // DETALLE DE LA ORDEN
-          let y = 91;
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(88, 28, 135);
-          doc.text('DETALLE DE INGRESO AL TALLER', 15, y);
-          doc.setDrawColor(233, 213, 255);
-          doc.line(15, y + 2.5, 195, y + 2.5);
-          y += 10;
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(100, 116, 139);
-          doc.text('TRABAJO SOLICITADO / FALLA DECLARADA', 15, y);
-          const fallaLines = doc.splitTextToSize(item.falla || 'Sin especificar', 172);
-          const fallaH = Math.max(12, fallaLines.length * 5.2 + 6);
-          doc.setFillColor(248, 250, 252);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(15, y + 2.5, 180, fallaH, 2.5, 2.5, 'FD');
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(10);
-          doc.setTextColor(15, 23, 42);
-          doc.text(fallaLines, 19, y + 8.5);
-          y += fallaH + 11;
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(100, 116, 139);
-          doc.text('ESTADO VISUAL Y OBSERVACIONES AL RECIBIR EL EQUIPO', 15, y);
-          const obsLines = doc.splitTextToSize(item.estadoVisual || 'Sin observaciones adicionales registradas al ingreso.', 172);
-          const obsH = Math.max(14, obsLines.length * 5.2 + 6);
-          doc.setFillColor(248, 250, 252);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(15, y + 2.5, 180, obsH, 2.5, 2.5, 'FD');
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(9.5);
-          doc.setTextColor(51, 65, 85);
-          doc.text(obsLines, 19, y + 8.5);
-          y += obsH + 12;
-
-          if (item.origen === 'cliente' && item.reparadoAntesIngreso) {
-              const txtPrev = item.reparadoAntesIngreso === 'si'
-                  ? `SI — ${item.detalleReparadoIngreso || 'El cliente informó reparación o apertura previa.'}`
-                  : item.reparadoAntesIngreso === 'no_sabe'
-                    ? 'EL CLIENTE NO SABE si el equipo fue intervenido anteriormente.'
-                    : 'NO — El cliente declara que el equipo no tuvo reparaciones previas.';
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(8);
-              doc.setTextColor(100, 116, 139);
-              doc.text('ANTECEDENTES DE REPARACIÓN PREVIA (DECLARADO AL INGRESO)', 15, y);
-              doc.setFont('helvetica', 'normal');
-              doc.setFontSize(8.8);
-              const prevLines = doc.splitTextToSize(txtPrev, 166);
-              const prevH = Math.max(11, prevLines.length * 4.5 + 6);
-              doc.setFillColor(item.reparadoAntesIngreso === 'si' ? 255 : 248, item.reparadoAntesIngreso === 'si' ? 251 : 250, item.reparadoAntesIngreso === 'si' ? 235 : 252);
-              doc.setDrawColor(item.reparadoAntesIngreso === 'si' ? 252 : 226, item.reparadoAntesIngreso === 'si' ? 211 : 232, item.reparadoAntesIngreso === 'si' ? 77 : 240);
-              doc.roundedRect(15, y + 2.5, 180, prevH, 2.5, 2.5, 'FD');
-              doc.setTextColor(item.reparadoAntesIngreso === 'si' ? 146 : 51, item.reparadoAntesIngreso === 'si' ? 64 : 65, item.reparadoAntesIngreso === 'si' ? 14 : 85);
-              doc.text(txtPrev, 21, y + 8, { maxWidth: 166, align: 'justify' });
-              y += prevH + 9;
-          }
-          if (item.origen === 'cliente') {
-              doc.setFillColor(245, 243, 255);
-              doc.setDrawColor(196, 181, 253);
-              doc.roundedRect(15, y, 180, 14, 2.5, 2.5, 'FD');
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(9);
-              doc.setTextColor(88, 28, 135);
-              doc.text('PRESUPUESTO ESTIMADO:', 20, y + 9);
-              doc.setFontSize(11.5);
-              doc.setTextColor(46, 16, 101);
-              doc.text(presTexto, 190, y + 9, { align: 'right' });
-              y += 18;
-
-              const senaNumPdf = parseFloat(item.sena) || 0;
-              if (senaNumPdf > 0) {
-                  const monSenaPdf = item.senaMoneda || 'ARS';
-                  const senaStrPdf = monSenaPdf === 'USD'
-                      ? `U$D ${redondear(senaNumPdf).toLocaleString('es-AR')} USD`
-                      : `$ ${Math.round(senaNumPdf).toLocaleString('es-AR')} ARS`;
-                  let restStrPdf = '';
-                  if (item.presupuesto) {
-                      const pUSD = aUSDBase(item.presupuesto, monPres, db.cotizacionDolar);
-                      const sUSD = aUSDBase(senaNumPdf, monSenaPdf, db.cotizacionDolar);
-                      const rUSD = Math.max(0, pUSD - sUSD);
-                      restStrPdf = monPres === 'USD'
-                          ? `U$D ${redondear(rUSD).toLocaleString('es-AR')} USD`
-                          : `$ ${Math.round(rUSD * db.cotizacionDolar).toLocaleString('es-AR')} ARS`;
-                  }
-                  const altoSena = restStrPdf ? 19 : 13;
-                  doc.setFillColor(236, 253, 245);
-                  doc.setDrawColor(110, 231, 183);
-                  doc.roundedRect(15, y, 180, altoSena, 2.5, 2.5, 'FD');
-                  doc.setFont('helvetica', 'bold');
-                  doc.setFontSize(8.8);
-                  doc.setTextColor(6, 95, 70);
-                  doc.text(`SEÑA RECIBIDA${item.senaMetodo ? ` (${item.senaMetodo.toUpperCase()})` : ''}:`, 20, y + 8);
-                  doc.setFontSize(11);
-                  doc.setTextColor(4, 120, 87);
-                  doc.text(senaStrPdf, 190, y + 8, { align: 'right' });
-
-                  if (restStrPdf) {
-                      doc.setFont('helvetica', 'normal');
-                      doc.setFontSize(8.3);
-                      doc.setTextColor(51, 65, 85);
-                      doc.text('SALDO RESTANTE ESTIMADO AL RETIRAR:', 20, y + 15);
-                      doc.setFont('helvetica', 'bold');
-                      doc.setFontSize(9.5);
-                      doc.setTextColor(15, 23, 42);
-                      doc.text(restStrPdf, 190, y + 15, { align: 'right' });
-                  }
-                  y += altoSena + 5;
-              } else {
-                  y += 4;
-              }
-          }
-
-          // CONDICIONES DE RECEPCIÓN (CON AJUSTE DINÁMICO PARA NO PISAR LA FIRMA)
-          const textoCond = [
-              '1. El presupuesto estimado puede sufrir modificaciones si durante la apertura se detectan fallas internas o daños por humedad no visibles al ingreso.',
-              '2. El taller no se responsabiliza por pérdida de datos o configuraciones; se recomienda realizar copia de seguridad antes de dejar el equipo.',
-              '3. Para retirar el equipo será necesario presentar este comprobante o acreditar titularidad.'
-          ].join('\n');
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.2);
-          const condLines = doc.splitTextToSize(textoCond, 164);
-          const condH = condLines.length * 4.5 + 16;
-
-          let yCond = y + 4;
-          if (yCond < 176 && (176 + condH <= 236)) {
-              yCond = 176;
-          }
-          if (yCond + condH > 266) {
-              doc.addPage();
-              yCond = 20;
-          }
-
-          doc.setFillColor(248, 250, 252);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(15, yCond, 180, condH, 2.5, 2.5, 'FD');
-          doc.setFillColor(107, 33, 168);
-          doc.rect(15, yCond, 2.5, condH, 'F');
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8.8);
-          doc.setTextColor(71, 85, 105);
-          doc.text('CONDICIONES DE RECEPCIÓN', 105, yCond + 7.5, { align: 'center' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.2);
-          doc.setTextColor(100, 116, 139);
-          doc.text(condLines, 23, yCond + 14);
-
-          // FIRMA CURSIVA DINÁMICA (NUNCA SE PONE ENCIMA DE LAS CONDICIONES)
-          let yFirma = Math.max(258, yCond + condH + 18);
-          if (yFirma > 266) {
-              doc.addPage();
-              yFirma = 42;
-          }
-          doc.setFont('times', 'italic');
-          doc.setFontSize(22);
-          doc.setTextColor(15, 15, 20);
-          doc.text('iConnecture', 55, yFirma - 1.8, { align: 'center' });
-
-          doc.setLineWidth(0.2);
-          doc.setDrawColor(148, 163, 184);
-          doc.line(25, yFirma, 85, yFirma);
-          doc.line(125, yFirma, 185, yFirma);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(100, 116, 139);
-          doc.text('Firma Responsable • iConnecture', 55, yFirma + 5.5, { align: 'center' });
-          doc.text('Conformidad del Cliente', 155, yFirma + 5.5, { align: 'center' });
-          // PIE DE PÁGINA CON CONTACTO
-          doc.setDrawColor(226, 232, 240);
-          doc.line(15, 277, 195, 277);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8.5);
-          doc.setTextColor(88, 28, 135);
-          doc.text('iConnecture  •  Instagram: @iconnecture  •  WhatsApp: 341 366-3882', 105, 283, { align: 'center' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.5);
-          doc.setTextColor(148, 163, 184);
-          doc.text(`Comprobante digital de recepción #${nroOrden} - Conservar para seguimiento y retiro del equipo.`, 105, 288.5, { align: 'center' });
-
-          doc.save(`Recibo_${limpiarNombreArchivoPDF(item.modelo)}_${limpiarNombreArchivoPDF(nombreCli)}.pdf`);
-      };
-
-      const descargarPDFGarantia = (item) => {
-          if (!window.jspdf || !window.jspdf.jsPDF) return alert('No se cargó el generador de PDF. Recargá la página e intentá de nuevo.');
-          const { jsPDF } = window.jspdf;
-          const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-
-          const eq = item.equipoOriginal || {};
-          const nroCert = String(item.id).slice(-6);
-          const fechaEnt = item.fecha || new Date(item.fechaTimestamp || item.id).toLocaleDateString('es-AR');
-          const nombreCli = eq.origen === 'cliente' ? (eq.clienteNombre || 'Cliente Particular') : (eq.gremio || 'Gremio');
-
-          const esBat = esTextoBateria(eq.falla) || esTextoBateria(item.repuestoUsado);
-          const diasTot = item.diasGarantia !== undefined ? parseInt(item.diasGarantia) : (esBat ? 180 : 90);
-          const fechaVenc = diasTot > 0
-              ? new Date((item.fechaTimestamp || item.id) + (diasTot * 24 * 60 * 60 * 1000)).toLocaleDateString('es-AR')
-              : null;
-
-          const monOrig = item.monedaCobroOriginal || 'ARS';
-          const montoOrigNum = parseFloat(item.montoCobradoOriginal) || 0;
-          const totalTexto = monOrig === 'USD'
-              ? `U$D ${redondear(montoOrigNum).toLocaleString('es-AR')} USD`
-              : `$ ${Math.round(montoOrigNum).toLocaleString('es-AR')} ARS`;
-
-          // ENCABEZADO PROFESIONAL VIOLETA OSCURO CON CONTACTO
-          doc.setFillColor(46, 16, 101);
-          doc.rect(0, 0, 210, 36, 'F');
-          doc.setFillColor(147, 51, 234);
-          doc.rect(0, 36, 210, 1.5, 'F');
-
-          doc.setTextColor(255, 255, 255);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(15);
-          doc.text('CERTIFICADO DE ENTREGA Y GARANTÍA', 15, 13);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8.5);
-          doc.setTextColor(216, 180, 254);
-          doc.text('ICONNECTURE  •  SERVICIO TÉCNICO ESPECIALIZADO', 15, 20);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(241, 245, 249);
-          doc.text('Instagram: @iconnecture   |   WhatsApp: 341 366-3882', 15, 28);
-
-          doc.setTextColor(255, 255, 255);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(11);
-          doc.text(`CERTIFICADO N° #${nroCert}`, 195, 14, { align: 'right' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(9);
-          doc.setTextColor(216, 180, 254);
-          doc.text(`Fecha de entrega: ${fechaEnt}`, 195, 22, { align: 'right' });
-
-          // TARJETAS DE CLIENTE Y EQUIPO
-          doc.setFillColor(248, 250, 252);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(15, 45, 87, 34, 3, 3, 'FD');
-          doc.roundedRect(108, 45, 87, 34, 3, 3, 'FD');
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(107, 33, 168);
-          doc.text('TITULAR DEL EQUIPO', 20, 52);
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-          doc.text(doc.splitTextToSize(nombreCli, 77)[0], 20, 60);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(9.5);
-          doc.setTextColor(71, 85, 105);
-          doc.text(eq.origen === 'cliente' ? `Teléfono: ${eq.clienteTelefono || 'No registrado'}` : 'Cuenta Mayorista / Gremio', 20, 67);
-          doc.setFontSize(8.5);
-          doc.setTextColor(100, 116, 139);
-          doc.text(eq.origen === 'cliente' ? 'Modalidad: Cliente Particular' : 'Modalidad: Gremio', 20, 74);
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(107, 33, 168);
-          doc.text('DATOS DEL DISPOSITIVO', 113, 52);
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-          doc.text(doc.splitTextToSize(eq.modelo || '-', 77)[0], 113, 60);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(51, 65, 85);
-          doc.text(`IMEI: ${eq.imei || '-'}`, 113, 67);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(100, 116, 139);
-          doc.text(`Entregado el: ${fechaEnt}`, 113, 74);
-
-          // RESUMEN DEL SERVICIO
-          let y = 91;
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(88, 28, 135);
-          doc.text('DETALLE DEL SERVICIO REALIZADO', 15, y);
-          doc.setDrawColor(233, 213, 255);
-          doc.line(15, y + 2.5, 195, y + 2.5);
-          y += 10;
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(100, 116, 139);
-          doc.text('TRABAJO / REPARACIÓN REALIZADA', 15, y);
-          const trabLines = doc.splitTextToSize(eq.falla || 'Servicio técnico', 172);
-          const trabH = Math.max(12, trabLines.length * 5.2 + 6);
-          doc.setFillColor(248, 250, 252);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(15, y + 2.5, 180, trabH, 2.5, 2.5, 'FD');
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(10);
-          doc.setTextColor(15, 23, 42);
-          doc.text(trabLines, 19, y + 8.5);
-          y += trabH + 10;
-
-          if (eq.estadoVisual) {
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(8);
-              doc.setTextColor(100, 116, 139);
-              doc.text('OBSERVACIONES REGISTRADAS AL INGRESO', 15, y);
-              const obsLines = doc.splitTextToSize(eq.estadoVisual, 172);
-              const obsH = Math.max(12, obsLines.length * 5.2 + 6);
-              doc.setFillColor(248, 250, 252);
-              doc.setDrawColor(226, 232, 240);
-              doc.roundedRect(15, y + 2.5, 180, obsH, 2.5, 2.5, 'FD');
-              doc.setFont('helvetica', 'normal');
-              doc.setFontSize(9.5);
-              doc.setTextColor(51, 65, 85);
-              doc.text(obsLines, 19, y + 8.5);
-              y += obsH + 10;
-          }
-
-          if (item.abiertoPreviamente) {
-              const fueAbierto = item.abiertoPreviamente === 'si';
-              const txtHallazgo = fueAbierto
-                  ? `ATENCIÓN: Al abrir el equipo se detectaron signos de apertura o manipulación previa${item.detalleAbiertoPreviamente ? ` (${item.detalleAbiertoPreviamente})` : ''}.`
-                  : 'Al abrir el equipo no se observaron signos de apertura ni manipulación técnica previa.';
-              doc.setFont('helvetica', 'bold');
-              doc.setFontSize(8);
-              doc.setTextColor(fueAbierto ? 180 : 100, fueAbierto ? 83 : 116, fueAbierto ? 9 : 139);
-              doc.text('INFORME TÉCNICO DE APERTURA INTERNA', 15, y);
-              doc.setFont('helvetica', 'normal');
-              doc.setFontSize(8.8);
-              const halLines = doc.splitTextToSize(txtHallazgo, 166);
-              const halH = Math.max(11, halLines.length * 4.5 + 6);
-              doc.setFillColor(fueAbierto ? 255 : 248, fueAbierto ? 251 : 250, fueAbierto ? 235 : 252);
-              doc.setDrawColor(fueAbierto ? 251 : 226, fueAbierto ? 191 : 232, fueAbierto ? 36 : 240);
-              doc.roundedRect(15, y + 2.5, 180, halH, 2.5, 2.5, 'FD');
-              doc.setTextColor(fueAbierto ? 146 : 51, fueAbierto ? 64 : 65, fueAbierto ? 14 : 85);
-              doc.text(txtHallazgo, 21, y + 8, { maxWidth: 166, align: 'justify' });
-              y += halH + 8;
-          }
-          // IMPORTE TOTAL
-          doc.setFillColor(236, 253, 245);
-          doc.setDrawColor(110, 231, 183);
-          doc.roundedRect(15, y, 180, 15, 2.5, 2.5, 'FD');
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9);
-          doc.setTextColor(6, 95, 70);
-          doc.text('IMPORTE TOTAL DEL SERVICIO:', 20, y + 9.5);
-          doc.setFontSize(12);
-          doc.setTextColor(4, 120, 87);
-          doc.text(totalTexto, 190, y + 9.5, { align: 'right' });
-          y += 23;
-
-          // BLOQUE DESTACADO DE GARANTÍA Y CLÁUSULAS
-          let tituloGtia = 'SIN COBERTURA DE GARANTÍA';
-          let vigenciaTxt = 'Este servicio fue entregado sin garantía extendida.';
-          let clausulaTxt = 'El equipo ha sido probado y verificado al momento de la entrega.';
-          let bgR = 248, bgG = 250, bgB = 252, brR = 203, brG = 213, brB = 225, acR = 100, acG = 116, acB = 139;
-
-          if (diasTot === 180 || (diasTot > 0 && esBat)) {
-              const plazoLbl = diasTot === 180 ? '6 MESES (180 DÍAS)' : `${diasTot} DÍAS`;
-              tituloGtia = `GARANTÍA DE BATERÍA: ${plazoLbl}`;
-              vigenciaTxt = `Vigencia: Desde el ${fechaEnt} hasta el ${fechaVenc}`;
-              clausulaTxt = 'CONDICIÓN EXCLUYENTE: La cobertura de garantía en cambio de batería aplica únicamente verificando el uso de CARGADOR ORIGINAL. Cubre defectos de fabricación del repuesto o falla de instalación. Queda sin efecto ante golpes, fisuras, contacto con líquidos, sobrecarga eléctrica, uso de cargadores alternativos o manipulación por terceros.';
-              bgR = 250; bgG = 245; bgB = 255; brR = 192; brG = 132; brB = 252; acR = 107; acG = 33; acB = 168;
-          } else if (diasTot > 0) {
-              const plazoLbl = diasTot === 90 ? '3 MESES (90 DÍAS)' : diasTot === 30 ? '1 MES (30 DÍAS)' : `${diasTot} DÍAS`;
-              tituloGtia = `COBERTURA DE GARANTÍA: ${plazoLbl}`;
-              vigenciaTxt = `Vigencia: Desde el ${fechaEnt} hasta el ${fechaVenc}`;
-              clausulaTxt = 'CONDICIONES DE COBERTURA: La garantía cubre exclusivamente fallas propias del repuesto instalado o de la mano de obra realizada. Queda sin efecto ante golpes, roturas de pantalla/tapa, contacto con líquidos, sobrecargas eléctricas o intervención de terceros.';
-              bgR = 240; bgG = 253; bgB = 250; brR = 94; brG = 234; brB = 212; acR = 15; acG = 118; acB = 110;
-          }
-
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          const clLines = doc.splitTextToSize(clausulaTxt, 164);
-          const gtiaH = clLines.length * 4.5 + 27;
-          doc.setFillColor(bgR, bgG, bgB);
-          doc.setDrawColor(brR, brG, brB);
-          doc.roundedRect(15, y, 180, gtiaH, 3, 3, 'FD');
-          doc.setFillColor(acR, acG, acB);
-          doc.rect(15, y, 3, gtiaH, 'F');
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(10.5);
-          doc.setTextColor(acR, acG, acB);
-          doc.text(tituloGtia, 105, y + 8.5, { align: 'center' });
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8.8);
-          doc.setTextColor(30, 41, 59);
-          doc.text(vigenciaTxt, 105, y + 14.2, { align: 'center' });
-
-          doc.setDrawColor(brR, brG, brB);
-          doc.setLineWidth(0.25);
-          doc.line(23, y + 17.5, 187, y + 17.5);
-
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(71, 85, 105);
-          doc.text(clausulaTxt, 23, y + 23, { maxWidth: 164, align: 'justify' });
-
-          // FIRMA CURSIVA ESTILO LAPICERA NEGRA SOBRE LA LÍNEA
-          doc.setFont('times', 'italic');
-          doc.setFontSize(22);
-          doc.setTextColor(15, 15, 20);
-          doc.text('iConnecture', 55, 256.2, { align: 'center' });
-
-          doc.setLineWidth(0.2);
-          doc.setDrawColor(148, 163, 184);
-          doc.line(25, 258, 85, 258);
-          doc.line(125, 258, 185, 258);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(100, 116, 139);
-          doc.text('Firma Responsable • iConnecture', 55, 263.5, { align: 'center' });
-          doc.text('Conformidad del Cliente', 155, 263.5, { align: 'center' });
-
-          // PIE DE PÁGINA CON CONTACTO
-          doc.setDrawColor(226, 232, 240);
-          doc.line(15, 277, 195, 277);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8.5);
-          doc.setTextColor(88, 28, 135);
-          doc.text('iConnecture  •  Instagram: @iconnecture  •  WhatsApp: 341 366-3882', 105, 283, { align: 'center' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.5);
-          doc.setTextColor(148, 163, 184);
-          doc.text(`Certificado digital #${nroCert} - Presentar este documento junto al equipo para gestionar la garantía.`, 105, 288.5, { align: 'center' });
-
-          doc.save(`Garantia_${limpiarNombreArchivoPDF(eq.modelo)}_${limpiarNombreArchivoPDF(nombreCli)}.pdf`);
-      };
+      const descargarPDFRecepcion = (item) => generarPDFRecepcion(item, db.cotizacionDolar);
+      const descargarPDFGarantia = (item) => generarPDFGarantia(item);
+      
       const irAFinalizarEquipo = (equipo) => {
           if (!equipo) return;
           const autoGarantia = esTextoBateria(equipo.falla) ? '180' : '90';
@@ -3906,6 +3226,89 @@ if (typeof window !== 'undefined') {
           setEditandoDeudaPagada(null);
       };
       
+      const obtenerTrazabilidadARCA = (desdeTs = 0, hastaTs = Infinity) => {
+          const coti = parseFloat(db.cotizacionDolar) || 1500;
+          const items = [];
+          const tsRegistrados = [];
+
+          (db.registroIngresos || []).forEach(r => {
+              const ts = r.fechaTimestamp || r.id || 0;
+              tsRegistrados.push(ts);
+              if (ts < desdeTs || ts > hastaTs) return;
+              let esArca = !!r.supervisadaARCA;
+              if (r.destinoTipo === 'billetera') {
+                  const wLive = (db.activos || []).find(a => (r.walletId && a.id === r.walletId) || (r.walletNombre && a.nombre.toLowerCase() === r.walletNombre.toLowerCase()));
+                  if (wLive) esArca = esWalletSupervisadaARCA(wLive);
+              } else {
+                  esArca = false;
+              }
+              const valUSD = r.montoUSD !== undefined ? parseFloat(r.montoUSD) : aUSDBase(r.monto, r.moneda || 'USD', coti);
+              items.push({
+                  id: r.id,
+                  ts,
+                  fecha: r.fecha || new Date(ts).toLocaleDateString('es-AR'),
+                  origen: r.origen || 'Ingreso',
+                  detalle: r.walletNombre || r.concepto || '',
+                  montoUSD: valUSD,
+                  categoria: r.destinoTipo !== 'billetera' ? 'pasamano' : (esArca ? 'arca' : 'no_arca')
+              });
+          });
+
+          // Rescata cobros realizados antes de este nivel desde los Logs (sin duplicar)
+          (db.actividad || []).forEach(l => {
+              if (l.accion !== 'Registró Cobro') return;
+              const tsLog = new Date(l.fecha).getTime();
+              if (isNaN(tsLog) || tsLog < desdeTs || tsLog > hastaTs) return;
+              if (tsRegistrados.some(tsR => Math.abs(tsR - tsLog) < 15000)) return;
+
+              const match = (l.detalle || '').match(/Liquidó\s+([\d.]+)\s+(USD|ARS)(?:\s+\[[^\]]+\])?\s+de\s+"([^"]+)"\.\s*(.+)/i);
+              if (!match) return;
+              const val = parseFloat(match[1]) || 0;
+              const mon = match[2].toUpperCase();
+              const deudor = match[3];
+              const resto = match[4] || '';
+              if (val <= 0) return;
+
+              let categoria = 'no_arca';
+              let detalle = resto.replace(/\.$/, '');
+              const matchWallet = resto.match(/Entró a\s+([^.]+)/i);
+              if (matchWallet) {
+                  const nomW = matchWallet[1].trim();
+                  detalle = nomW;
+                  const wLive = (db.activos || []).find(a => a.nombre.trim().toLowerCase() === nomW.toLowerCase());
+                  categoria = esWalletSupervisadaARCA(wLive || { nombre: nomW, tipo: 'billetera' }) ? 'arca' : 'no_arca';
+              } else if (/proveedor|externo/i.test(resto)) {
+                  categoria = 'pasamano';
+                  detalle = 'Pasamano directo a proveedor';
+              }
+
+              items.push({
+                  id: `log_ing_${l.id}`,
+                  ts: tsLog,
+                  fecha: new Date(tsLog).toLocaleDateString('es-AR'),
+                  origen: deudor,
+                  detalle,
+                  montoUSD: aUSDBase(val, mon, coti),
+                  categoria
+              });
+          });
+
+          items.sort((a, b) => b.ts - a.ts);
+          const arcaItems = items.filter(i => i.categoria === 'arca');
+          const noArcaItems = items.filter(i => i.categoria === 'no_arca');
+          const pasamanoItems = items.filter(i => i.categoria === 'pasamano');
+
+          return {
+              arcaUSD: redondear(arcaItems.reduce((a, b) => a + b.montoUSD, 0)),
+              noArcaUSD: redondear(noArcaItems.reduce((a, b) => a + b.montoUSD, 0)),
+              pasamanoUSD: redondear(pasamanoItems.reduce((a, b) => a + b.montoUSD, 0)),
+              cantArca: arcaItems.length,
+              cantNoArca: noArcaItems.length,
+              cantPasamano: pasamanoItems.length,
+              items
+          };
+      };
+      
       const balanceFinanciero = useMemo(() => {
           const ahora = new Date();
           let desdeTs = 0;
@@ -4101,12 +3504,15 @@ if (typeof window !== 'undefined') {
               desgloseMetodos,
               pagosDeudasUSD,
               detallePagosDeudas,
-              liquidezLibreUSD
+              liquidezLibreUSD,
+              trazabilidadARCA: obtenerTrazabilidadARCA(desdeTs, hastaTs)
           };
-      }, [db.ventas, db.reparacionesFin, db.gastosPuntuales, db.gastosFijos, db.activos, db.stock, db.deudasCobrar, db.deudas, db.deudasPagadas, db.actividad, db.cotizacionDolar, periodoBalance]);
+      }, [db.ventas, db.reparacionesFin, db.gastosPuntuales, db.gastosFijos, db.activos, db.stock, db.deudasCobrar, db.deudas, db.deudasPagadas, db.registroIngresos, db.actividad, db.cotizacionDolar, periodoBalance]);
 
       // CÁLCULOS GLOBALES
       const tBillUSD = (db.activos || []).filter(a => a.tipo === 'billetera' || !a.tipo).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
+      const tBillArcaUSD = (db.activos || []).filter(a => (a.tipo === 'billetera' || !a.tipo) && esWalletSupervisadaARCA(a)).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
+      const tBillNoArcaUSD = (db.activos || []).filter(a => (a.tipo === 'billetera' || !a.tipo) && !esWalletSupervisadaARCA(a)).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
       const tActFisUSD = (db.activos || []).filter(a => a.tipo === 'activo').reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
       const tStkUSD = (db.stock || []).reduce((acc, item) => acc + ((item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar) * parseInt(item.cantidad)), 0);
       const tDeudPenUSD = (db.deudas || []).reduce((acc, item) => acc + (item.moneda==='USD'?parseFloat(item.monto):parseFloat(item.monto)/db.cotizacionDolar), 0);
@@ -4406,220 +3812,7 @@ if (typeof window !== 'undefined') {
         });
       }, [db.ventas, db.reparacionesFin, db.gastosPuntuales, db.gastosFijos, db.cotizacionDolar, mesActualKey]);
 
-      const descargarPDFCierreMensual = () => {
-        if (!window.jspdf || !window.jspdf.jsPDF) return alert('No se cargó el generador de PDF. Recargá la página e intentá de nuevo.');
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-        const b = balanceFinanciero;
-        const coti = parseFloat(db.cotizacionDolar) || 1500;
-        const fechaHoy = new Date().toLocaleDateString('es-AR');
-
-        const fUSD = (u) => {
-          const n = redondear(parseFloat(u) || 0);
-          return `${n < 0 ? '-' : ''}U$D ${Math.abs(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-        };
-        const fARS = (u) => {
-          const n = Math.round((parseFloat(u) || 0) * coti);
-          return `${n < 0 ? '-' : ''}$ ${Math.abs(n).toLocaleString('es-AR')} ARS`;
-        };
-
-        // ENCABEZADO EJECUTIVO ICONNECTURE
-        doc.setFillColor(46, 16, 101);
-        doc.rect(0, 0, 210, 36, 'F');
-        doc.setFillColor(147, 51, 234);
-        doc.rect(0, 36, 210, 1.5, 'F');
-
-        doc.setTextColor(255, 255, 255);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(14.5);
-        doc.text('RESUMEN EJECUTIVO DE CIERRE', 15, 13);
-        doc.setFontSize(8.5);
-        doc.setTextColor(216, 180, 254);
-        doc.text('ICONNECTURE  •  REPORTE FINANCIERO Y OPERATIVO', 15, 20);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(241, 245, 249);
-        doc.text('Instagram: @iconnecture   |   WhatsApp: 341 366-3882', 15, 28);
-
-        doc.setTextColor(255, 255, 255);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.text(b.nombrePeriodoTexto.toUpperCase(), 195, 13.5, { align: 'right' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.5);
-        doc.setTextColor(216, 180, 254);
-        doc.text(`Emitido: ${fechaHoy}`, 195, 20.5, { align: 'right' });
-        doc.text(`Dólar referencia: $ ${coti.toLocaleString('es-AR')}`, 195, 27.5, { align: 'right' });
-
-        // BLOQUE 1: 3 TARJETAS CLAVE (GANANCIA | RENTABILIDAD NEGOCIO | AHORRO PERSONAL NETO)
-        let y = 44;
-        const tarjetasTop = [
-          { x: 15, titulo: 'GANANCIA LIMPIA', val: b.totalIngresosLimpiosUSD, sub: fARS(b.totalIngresosLimpiosUSD), bg: [236, 253, 245], br: [110, 231, 183], titC: [6, 95, 70], valC: [4, 120, 87] },
-          { x: 76, titulo: 'RENTABILIDAD NEGOCIO', val: b.rentabilidadNegocioUSD, sub: `Margen neg.: ${b.margenNegocio.toFixed(1)}%`, bg: [240, 249, 255], br: [125, 211, 252], titC: [7, 89, 133], valC: [3, 105, 161] },
-          { x: 137, titulo: 'AHORRO PERSONAL NETO', val: b.resultadoNetoUSD, sub: `Margen libre: ${b.margenAhorro.toFixed(1)}%`, bg: b.resultadoNetoUSD >= 0 ? [245, 243, 255] : [255, 241, 242], br: b.resultadoNetoUSD >= 0 ? [196, 181, 253] : [253, 164, 175], titC: b.resultadoNetoUSD >= 0 ? [88, 28, 135] : [159, 18, 57], valC: b.resultadoNetoUSD >= 0 ? [107, 33, 168] : [190, 18, 60] }
-        ];
-
-        tarjetasTop.forEach(t => {
-          doc.setFillColor(...t.bg);
-          doc.setDrawColor(...t.br);
-          doc.roundedRect(t.x, y, 58, 24, 2.5, 2.5, 'FD');
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(7.4);
-          doc.setTextColor(...t.titC);
-          doc.text(t.titulo, t.x + 29, y + 6.5, { align: 'center' });
-          doc.setFontSize(11);
-          doc.setTextColor(...t.valC);
-          doc.text(fUSD(t.val), t.x + 29, y + 14, { align: 'center' });
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.8);
-          doc.setTextColor(51, 65, 85);
-          doc.text(t.sub, t.x + 29, y + 20, { align: 'center' });
-        });
-
-        // BLOQUE 2: DOS COLUMNAS (ORIGEN DE GANANCIAS vs ESTRUCTURA DE GASTOS EN 2 ESCALONES)
-        y = 75;
-        doc.setFillColor(248, 250, 252);
-        doc.setDrawColor(226, 232, 240);
-        doc.roundedRect(15, y, 87, 62, 2.5, 2.5, 'FD');
-        doc.roundedRect(108, y, 87, 62, 2.5, 2.5, 'FD');
-
-        // Columna Izquierda: Ingresos y Volumen
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.2);
-        doc.setTextColor(88, 28, 135);
-        doc.text('ORIGEN DE GANANCIAS Y VOLUMEN', 20, y + 7);
-        doc.setDrawColor(233, 213, 255);
-        doc.line(20, y + 9.5, 97, y + 9.5);
-
-        const filasIng = [
-          { lbl: `Taller Particulares 50% (${b.cantRepCliente} eq.)`, val: fUSD(b.ganTallerClienteUSD), c: [15, 23, 42] },
-          { lbl: `Taller Gremio 100% (${b.cantRepGremio} eq.)`, val: fUSD(b.ganTallerGremioUSD), c: [15, 23, 42] },
-          { lbl: `Ventas (${b.cantEquiposVendidos} eq. / ${b.cantCargadoresVendidos} carg.)`, val: fUSD(b.ganVentasUSD), c: [15, 23, 42] },
-          { lbl: `Bonus Ventas incluido`, val: `$ ${Math.round(b.bonusVentasARS || 0).toLocaleString('es-AR')} ARS`, c: [100, 116, 139] },
-          { lbl: `Recupero Repuestos (Capital)`, val: fUSD(b.recuperoRepuestosUSD), c: [180, 83, 9] }
-        ];
-        let yF = y + 16;
-        filasIng.forEach(f => {
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.8);
-          doc.setTextColor(71, 85, 105);
-          doc.text(f.lbl, 20, yF);
-          doc.setFont('helvetica', 'bold');
-          doc.setTextColor(...f.c);
-          doc.text(f.val, 97, yF, { align: 'right' });
-          yF += 8.5;
-        });
-
-        // Columna Derecha: Gastos en 2 Escalones
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.2);
-        doc.setTextColor(88, 28, 135);
-        doc.text('GASTOS EN 2 ESCALONES', 113, y + 7);
-        doc.setDrawColor(233, 213, 255);
-        doc.line(113, y + 9.5, 190, y + 9.5);
-
-        const filasGast = [
-          { lbl: 'Gastos Trabajo / Taller (Total)', val: `-${fUSD(b.gastosTrabajoTotalUSD)}`, c: [3, 105, 161] },
-          { lbl: '   Fijos + Sueltos Trabajo', val: `${fUSD(b.gastosTrabajoFijosUSD)} + ${fUSD(b.gastosTrabajoSueltosUSD)}`, c: [100, 116, 139] },
-          { lbl: 'Gastos Personales (Total)', val: `-${fUSD(b.gastosPersonalTotalUSD)}`, c: [107, 33, 168] },
-          { lbl: '   Fijos + Sueltos Personales', val: `${fUSD(b.gastosPersonalFijosUSD)} + ${fUSD(b.gastosPersonalSueltosUSD)}`, c: [100, 116, 139] },
-          { lbl: 'TOTAL GASTOS DEL PERIODO', val: `-${fUSD(b.totalGastosUSD)}`, c: [190, 18, 60] }
-        ];
-        yF = y + 16;
-        filasGast.forEach(f => {
-          doc.setFont('helvetica', f.lbl.startsWith('TOTAL') ? 'bold' : 'normal');
-          doc.setFontSize(7.8);
-          doc.setTextColor(71, 85, 105);
-          doc.text(f.lbl, 113, yF);
-          doc.setFont('helvetica', 'bold');
-          doc.setTextColor(...f.c);
-          doc.text(f.val, 190, yF, { align: 'right' });
-          yF += 8.5;
-        });
-
-        // BLOQUE 3: PUENTE A CAJA REAL (FLUJO DE EFECTIVO)
-        y = 144;
-        doc.setFillColor(238, 242, 255);
-        doc.setDrawColor(165, 180, 252);
-        doc.roundedRect(15, y, 180, 28, 2.5, 2.5, 'FD');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.2);
-        doc.setTextColor(55, 48, 163);
-        doc.text('PUENTE A TU BILLETERA (FLUJO DE CAJA REAL)', 20, y + 7);
-
-        const colsCaja = [
-          { x: 44, lbl: '1. AHORRO NETO GENERADO', val: fUSD(b.resultadoNetoUSD), c: b.resultadoNetoUSD >= 0 ? [4, 120, 87] : [190, 18, 60] },
-          { x: 105, lbl: `2. PAGOS A DEUDAS (${b.detallePagosDeudas.length})`, val: `-${fUSD(b.pagosDeudasUSD)}`, c: [180, 83, 9] },
-          { x: 166, lbl: '3. LIQUIDEZ LIBRE', val: fUSD(b.liquidezLibreUSD), c: [30, 41, 59] }
-        ];
-        colsCaja.forEach(col => {
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(7);
-          doc.setTextColor(100, 116, 139);
-          doc.text(col.lbl, col.x, y + 14.5, { align: 'center' });
-          doc.setFontSize(10.5);
-          doc.setTextColor(...col.c);
-          doc.text(col.val, col.x, y + 21.5, { align: 'center' });
-        });
-
-        // BLOQUE 4: FOTO PATRIMONIAL AL CIERRE + INDICE 60 A 1
-        y = 179;
-        doc.setFillColor(248, 250, 252);
-        doc.setDrawColor(203, 213, 225);
-        doc.roundedRect(15, y, 180, 64, 2.5, 2.5, 'FD');
-        doc.setFillColor(107, 33, 168);
-        doc.rect(15, y, 2.8, 64, 'F');
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
-        doc.setTextColor(46, 16, 101);
-        doc.text('FOTO PATRIMONIAL AL CIERRE', 22, y + 8);
-        doc.setFontSize(11);
-        doc.setTextColor(4, 120, 87);
-        doc.text(`${fUSD(patrimonioNetoRealUSD)}  (${fARS(patrimonioNetoRealUSD)})`, 190, y + 8.5, { align: 'right' });
-
-        doc.setDrawColor(226, 232, 240);
-        doc.line(22, y + 12, 190, y + 12);
-
-        const filasPat = [
-          { lbl: 'Dinero Líquido (Billeteras / Efectivo)', val: `${fUSD(tBillUSD)}  |  ${fARS(tBillUSD)}` },
-          { lbl: 'Capital Físico en Stock (Repuestos)', val: `${fUSD(tStkUSD)}  |  ${fARS(tStkUSD)}` },
-          { lbl: 'Activos Físicos Declarados', val: `${fUSD(tActFisUSD)}  |  ${fARS(tActFisUSD)}` },
-          { lbl: 'En la Calle (Cuentas a Cobrar + Pend. Taller)', val: `${fUSD(tDeudCobUSD + tCobPendTallUSD)}  |  ${fARS(tDeudCobUSD + tCobPendTallUSD)}` },
-          { lbl: 'Deudas Pendientes a Otros', val: `-${fUSD(tDeudPenUSD)}  |  -${fARS(tDeudPenUSD)}` }
-        ];
-        let yP = y + 19;
-        filasPat.forEach(fp => {
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8);
-          doc.setTextColor(71, 85, 105);
-          doc.text(fp.lbl, 22, yP);
-          doc.setFont('helvetica', 'bold');
-          doc.setTextColor(15, 23, 42);
-          doc.text(fp.val, 190, yP, { align: 'right' });
-          yP += 7.5;
-        });
-
-        doc.setDrawColor(226, 232, 240);
-        doc.line(22, y + 54, 190, y + 54);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.8);
-        doc.setTextColor(88, 28, 135);
-        doc.text(`Cobertura Fijos: ${b.porcCoberturaFijos.toFixed(1)}%   |   Ratio Ganancia/Gasto: ${b.ratioGananciaGasto.toFixed(1)} a 1   |   Blindaje: ${b.mesesBlindaje.toFixed(1)} / 60 meses`, 105, y + 60, { align: 'center' });
-
-        // PIE DE PÁGINA
-        doc.setDrawColor(226, 232, 240);
-        doc.line(15, 277, 195, 277);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
-        doc.setTextColor(88, 28, 135);
-        doc.text('iConnecture  •  Instagram: @iconnecture  •  WhatsApp: 341 366-3882', 105, 283, { align: 'center' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(148, 163, 184);
-        doc.text(`Reporte ejecutivo generado automáticamente el ${fechaHoy} — Archivo contable interno.`, 105, 288.5, { align: 'center' });
-
-        doc.save(`Cierre_Mensual_${limpiarNombreArchivoPDF(b.nombrePeriodoTexto)}.pdf`);
-      };
+      const descargarPDFCierreMensual = () => generarPDFCierreMensual({ balanceFinanciero, cotizacionDolar: db.cotizacionDolar, patrimonioNetoRealUSD, tBillUSD, tBillArcaUSD, tBillNoArcaUSD, tStkUSD, tActFisUSD, tDeudCobUSD, tCobPendTallUSD, tDeudPenUSD });
       
       const logsFiltrados = (db.actividad || []).filter(l => {
           if (filtroUsuario && !l.usuario.toLowerCase().includes(filtroUsuario.toLowerCase())) return false;
@@ -5160,7 +4353,7 @@ if (typeof window !== 'undefined') {
                <div className="flex items-center gap-2 shrink-0">
                  <button type="button" onClick={() => setBuscadorGlobalAbierto(true)} className="flex items-center gap-2 px-2.5 sm:px-3 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs transition" title="Buscador Global (IMEI, Cliente, Modelo, Stock)">
                    <i className="fa-solid fa-magnifying-glass text-cyan-400"></i>
-                   <span className="hidden md:inline text-[11px] text-slate-400">Buscar IMEI, cliente, modelo...</span>
+                   <span className="hidden md:inline text-[11px] text-slate-400">Buscar... <kbd className="ml-1 px-1 py-0.2 bg-slate-900 border border-slate-700 rounded text-[9px] font-mono text-slate-500">Ctrl+K</kbd></span>
                  </button>
                  <button type="button" onClick={() => sincronizarDesdeNube(true)} className={`flex items-center gap-1.5 px-2.5 h-8 rounded-full text-[10px] font-bold border transition ${estadoSync === 'guardando' ? 'bg-amber-950/70 text-amber-300 border-amber-500/50' : estadoSync === 'actualizado' ? 'bg-cyan-950/80 text-cyan-300 border-cyan-400' : estadoSync === 'error' ? 'bg-rose-950 text-rose-300 border-rose-500' : 'bg-slate-800/90 hover:bg-slate-700 text-emerald-400 border-slate-700'}`} title="Estado de sincronización (Tocá para sincronizar ahora)">
                    <span className={`w-2 h-2 rounded-full ${estadoSync === 'guardando' ? 'bg-amber-400 animate-ping' : estadoSync === 'actualizado' ? 'bg-cyan-400 animate-pulse' : estadoSync === 'error' ? 'bg-rose-500' : 'bg-emerald-400'}`}></span>
@@ -5302,6 +4495,15 @@ if (typeof window !== 'undefined') {
                       </div>
                       <input type="number" step="any" min="0" disabled={nuevoActivo.tipo === 'activo'} placeholder={nuevoActivo.tipo === 'activo' ? 'No aplica' : '% TNA Anual (Opc.)'} value={nuevoActivo.tna || ''} onChange={e => setNuevoActivo({...nuevoActivo, tna: e.target.value})} className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-emerald-400 font-mono text-xs disabled:opacity-40 focus:outline-none focus:border-emerald-500" />
                       <button type="submit" className="sm:col-span-2 bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 py-2 rounded-xl transition text-xs"><i className="fa-solid fa-plus mr-1"></i> Sumar</button>
+                      {nuevoActivo.tipo === 'billetera' && (
+                        <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase"><i className="fa-solid fa-landmark text-blue-400 mr-1.5"></i>Control Fiscal / ARCA:</span>
+                          <div className="flex gap-1.5">
+                            <button type="button" onClick={() => setNuevoActivo({...nuevoActivo, supervisadaARCA: true})} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${nuevoActivo.supervisadaARCA ? 'bg-blue-600 text-white border-blue-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>🏛️ Supervisada ARCA (Banco / MP)</button>
+                            <button type="button" onClick={() => setNuevoActivo({...nuevoActivo, supervisadaARCA: false})} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${!nuevoActivo.supervisadaARCA ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>💵 No supervisada (Efectivo)</button>
+                          </div>
+                        </div>
+                      )}
                     </form>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -5311,6 +4513,11 @@ if (typeof window !== 'undefined') {
                             <p className="font-bold text-white text-sm flex items-center gap-2 truncate">
                               {item.nombre} 
                               {(!item.tipo || item.tipo === 'billetera') ? <i className="fa-solid fa-money-bill-1-wave text-[10px] text-emerald-400 bg-emerald-950 px-1.5 py-0.5 rounded shrink-0"></i> : <i className="fa-solid fa-cube text-[10px] text-amber-400 bg-amber-950 px-1.5 py-0.5 rounded shrink-0"></i>}
+                              {(!item.tipo || item.tipo === 'billetera') && (
+                                esWalletSupervisadaARCA(item)
+                                  ? <span className="bg-blue-950/80 border border-blue-500/40 text-blue-300 px-1.5 py-0.2 rounded text-[9px] font-black uppercase shrink-0" title="Billetera supervisada por ARCA">🏛️ ARCA</span>
+                                  : <span className="bg-slate-900 border border-slate-700 text-slate-400 px-1.5 py-0.2 rounded text-[9px] font-bold uppercase shrink-0" title="Efectivo / No supervisada por ARCA">💵 No sup.</span>
+                              )}
                             </p>
                             {!modoPrivado && <p className="text-[11px] text-slate-500 font-mono mt-0.5">Base: {item.monto} {item.moneda}</p>}
                             {parseFloat(item.tna) > 0 && (!item.tipo || item.tipo === 'billetera') && (
@@ -5327,7 +4534,7 @@ if (typeof window !== 'undefined') {
                                   <i className="fa-solid fa-money-bill-transfer"></i><span>Liquidar</span>
                                 </button>
                               )}
-                              <button onClick={() => setEditandoActivo({...item, tipo: item.tipo || 'billetera', tna: item.tna || '', tnaOriginal: item.tna || ''})} className="bg-slate-800 hover:bg-slate-700 text-slate-300 w-7 h-7 rounded-lg text-xs transition-colors"><i className="fa-solid fa-pen"></i></button>
+                              <button onClick={() => setEditandoActivo({...item, tipo: item.tipo || 'billetera', supervisadaARCA: esWalletSupervisadaARCA(item), tna: item.tna || '', tnaOriginal: item.tna || ''})} className="bg-slate-800 hover:bg-slate-700 text-slate-300 w-7 h-7 rounded-lg text-xs transition-colors"><i className="fa-solid fa-pen"></i></button>
                               <button onClick={() => {
                                   if (!window.confirm(`¿Seguro querés ELIMINAR "${item.nombre}" (${item.monto} ${item.moneda})?`)) return;
                                   const log = generarLog('Eliminó Billetera/Activo', `Eliminó "${item.nombre}" (${item.monto} ${item.moneda}).`, item);
@@ -8125,6 +7332,76 @@ if (typeof window !== 'undefined') {
                         )}
                       </div>
                       
+                      {/* TRAZABILIDAD FISCAL / ARCA (PARA CONTADOR) */}
+                      {(() => {
+                        const arca = balanceFinanciero.trazabilidadARCA || { arcaUSD: 0, noArcaUSD: 0, pasamanoUSD: 0, cantArca: 0, cantNoArca: 0, cantPasamano: 0, items: [] };
+                        return (
+                          <div className="bg-slate-900 border border-blue-500/30 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg">
+                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                              <div>
+                                <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
+                                  <i className="fa-solid fa-landmark text-blue-400"></i> Trazabilidad Fiscal / ARCA (Para tu Contador)
+                                </h4>
+                                <p className="text-[11px] text-slate-400">Distingue la plata visible para ARCA, lo cobrado en efectivo y el pasamano directo a proveedores.</p>
+                              </div>
+                              <span className="bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-lg text-[10px] font-mono">
+                                {arca.items.length} {arca.items.length === 1 ? 'ingreso registrado' : 'ingresos registrados'}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                              <div className="bg-blue-950/35 border border-blue-500/50 rounded-xl p-3 flex justify-between items-center gap-2">
+                                <div>
+                                  <span className="text-[9px] font-black text-blue-300 uppercase block">🏛️ Billeteras ARCA ({arca.cantArca})</span>
+                                  <span className="text-[10px] text-slate-400">Visible / Facturable</span>
+                                </div>
+                                <span className="font-mono font-black text-blue-300 text-sm shrink-0">
+                                  {formatDinero(convertirParaMostrar(arca.arcaUSD, 'USD'))}
+                                </span>
+                              </div>
+
+                              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex justify-between items-center gap-2">
+                                <div>
+                                  <span className="text-[9px] font-bold text-slate-300 uppercase block">💵 Efectivo / No Sup. ({arca.cantNoArca})</span>
+                                  <span className="text-[10px] text-slate-500">Fuera de bancos/MP</span>
+                                </div>
+                                <span className="font-mono font-black text-slate-200 text-sm shrink-0">
+                                  {formatDinero(convertirParaMostrar(arca.noArcaUSD, 'USD'))}
+                                </span>
+                              </div>
+
+                              <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl p-3 flex justify-between items-center gap-2">
+                                <div>
+                                  <span className="text-[9px] font-black text-amber-400 uppercase block">🤝 Pasamano Prov. ({arca.cantPasamano})</span>
+                                  <span className="text-[10px] text-slate-400">No tocó tu cuenta</span>
+                                </div>
+                                <span className="font-mono font-black text-amber-300 text-sm shrink-0">
+                                  {formatDinero(convertirParaMostrar(arca.pasamanoUSD, 'USD'))}
+                                </span>
+                              </div>
+                            </div>
+
+                            {arca.items.length > 0 && (
+                              <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                                {arca.items.map(it => (
+                                  <div key={it.id} className="flex justify-between items-center gap-2 text-[11px] bg-slate-900/70 px-2.5 py-1.5 rounded-lg">
+                                    <div className="min-w-0 flex items-center gap-1.5">
+                                      <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase shrink-0 ${it.categoria === 'arca' ? 'bg-blue-950 text-blue-300 border border-blue-500/40' : it.categoria === 'pasamano' ? 'bg-amber-950 text-amber-300 border border-amber-500/40' : 'bg-slate-800 text-slate-400'}`}>
+                                        {it.categoria === 'arca' ? 'ARCA' : it.categoria === 'pasamano' ? 'Pasamano' : 'No sup.'}
+                                      </span>
+                                      <span className="font-bold text-white truncate">{it.origen}</span>
+                                      <span className="text-slate-500 font-mono text-[10px] shrink-0">({it.fecha})</span>
+                                      <span className="text-slate-400 truncate hidden sm:inline">• {it.detalle}</span>
+                                    </div>
+                                    <span className="font-mono font-bold text-emerald-400 shrink-0">{formatDinero(convertirParaMostrar(it.montoUSD, 'USD'))}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      
                       {/* BARRA DE COBERTURA DE GASTOS FIJOS EN TIEMPO REAL + TERMÓMETRO 60 A 1 */}
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                         {/* BARRA DE COBERTURA DE GASTOS FIJOS */}
@@ -10669,6 +9946,7 @@ if (typeof window !== 'undefined') {
                   moneda: editandoActivo.moneda,
                   tipo: editandoActivo.tipo,
                   tna: nuevaTna,
+                  supervisadaARCA: editandoActivo.tipo === 'billetera' ? !!editandoActivo.supervisadaARCA : false,
                   ultimoDiaInteres: nuevaTna > 0 ? (cambioTna || !a.ultimoDiaInteres ? fechaHoyLocalISO() : a.ultimoDiaInteres) : null,
                   tsUltimaRevisionTna: nuevaTna > 0 ? (cambioTna || !a.tsUltimaRevisionTna ? Date.now() : a.tsUltimaRevisionTna) : null
                 } : a);
@@ -10681,6 +9959,13 @@ if (typeof window !== 'undefined') {
                   <div><label className="text-slate-400 font-bold mb-1 block">Tipo</label><select value={editandoActivo.tipo} onChange={e => setEditandoActivo({...editandoActivo, tipo: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"><option value="billetera">Dinero Líquido</option><option value="activo">Activo Físico</option></select></div>
                   <div><label className="text-slate-400 font-bold mb-1 block">Nombre</label><input type="text" required value={editandoActivo.nombre} onChange={e => setEditandoActivo({...editandoActivo, nombre: e.target.value})} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" /></div>
 
+                  {editandoActivo.tipo === 'billetera' && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button type="button" onClick={() => setEditandoActivo({...editandoActivo, supervisadaARCA: true})} className={`py-1.5 rounded-lg font-black border transition ${editandoActivo.supervisadaARCA ? 'bg-blue-600 text-white border-blue-400' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>🏛️ ARCA</button>
+                      <button type="button" onClick={() => setEditandoActivo({...editandoActivo, supervisadaARCA: false})} className={`py-1.5 rounded-lg font-black border transition ${!editandoActivo.supervisadaARCA ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-950 text-slate-400 border-slate-800'}`}>💵 No sup.</button>
+                    </div>
+                  )}
+                  
                   {editandoActivo.tipo === 'billetera' && (
                     <div>
                       <label className="text-emerald-400 font-bold mb-1 block">Interés Anual % TNA (Ej: Mercado Pago)</label>
