@@ -36,3 +36,11 @@ body { height: 100%; height: 100dvh; overflow: hidden; }
 .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 .fade-in { animation: fadeIn 0.25s ease-out; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+/* Baja la barra superior y el menú lateral debajo de la Isla Dinámica en iPhone (PWA) */
+header {
+  padding-top: calc(0.625rem + env(safe-area-inset-top, 0px)) !important;
+}
+aside {
+  padding-top: env(safe-area-inset-top, 0px);
+}
