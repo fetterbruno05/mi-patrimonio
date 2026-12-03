@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, Component, useRef } from 'react';
 import { supaClient } from './lib/supabase.js';
 import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as generarPDFGarantia, descargarPDFLiquidacion as generarPDFLiquidacion, descargarPDFCierreMensual as generarPDFCierreMensual } from './utils/pdf.js';
+import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, exportarResumenContableCSV } from './utils/csv.js';
 
     class ErrorBoundary extends Component {
       constructor(props) { super(props); this.state = { hasError: false, errorInfo: null }; }
@@ -35,6 +36,7 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
     };
 
     const COLORES_GRAFICO = ['bg-rose-500', 'bg-blue-500', 'bg-amber-500', 'bg-emerald-500', 'bg-purple-500', 'bg-cyan-500', 'bg-pink-500', 'bg-indigo-500'];
+    const ITEMS_CHECKLIST_TALLER = ['Face ID', 'True Tone', 'Cámaras', 'Micrófono / Audio', 'Carga', 'Señal', 'Táctil'];
 
     const TITULOS_VISTAS = {
       patrimonio: 'Patrimonio Real',
@@ -167,7 +169,7 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
       
       const [nuevaReparacion, setNuevaReparacion] = useState({ origen: 'cliente', gremio: '', modelo: '', imei: '', clienteNombre: '', clienteTelefono: '', estadoVisual: '', falla: '', presupuesto: '', presupuestoMoneda: 'ARS', sena: '', senaMoneda: 'ARS', senaMetodo: 'Efectivo', reparadoAntesIngreso: 'no', detalleReparadoIngreso: '' });
       const [mostrarInputGremioLibre, setMostrarInputGremioLibre] = useState(false);
-      const [nuevaReparacionFinalizada, setNuevaReparacionFinalizada] = useState({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '' });
+      const [nuevaReparacionFinalizada, setNuevaReparacionFinalizada] = useState({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '', checklistEntrega: [] });
       const [menuRepFinAbierto, setMenuRepFinAbierto] = useState(false);
       const [busquedaRepFin, setBusquedaRepFin] = useState('');
       const [panelCobroReparacion, setPanelCobroReparacion] = useState({ idReparacion: null, walletId: '', montoCobro: '', monedaPago: 'ARS', metodoPago: '' });
@@ -2408,7 +2410,59 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
           setTimeout(() => setCopiadoId(prev => (prev === `rec_${item.id}` ? null : prev)), 2500);
       };
 
-      const copiarCertificadoGarantia = (item) => {
+      const copiarAvisoTaller = (item) => {
+          const est = item.estadoTaller || 'En revisión';
+          const esCliente = item.origen === 'cliente';
+          const saludo = esCliente && item.clienteNombre ? `Hola ${item.clienteNombre.split(' ')[0]}, ¿cómo andás?` : 'Hola, ¿cómo andás?';
+          const coti = parseFloat(db.cotizacionDolar) || 1500;
+          const monPres = item.presupuestoMoneda || 'ARS';
+          const presNum = parseFloat(item.presupuesto) || 0;
+          const senaNum = parseFloat(item.sena) || 0;
+          const monSena = item.senaMoneda || 'ARS';
+
+          const fmtMonto = (val, mon) => mon === 'USD'
+              ? `U$D ${redondear(val).toLocaleString('es-AR')} USD`
+              : `$${Math.round(val).toLocaleString('es-AR')}`;
+
+          let texto = '';
+
+          if (est === 'Listo / A retirar') {
+              let lineaPago = '';
+              if (esCliente && presNum > 0) {
+                  if (senaNum > 0) {
+                      const presUSD = aUSDBase(presNum, monPres, coti);
+                      const senaUSD = aUSDBase(senaNum, monSena, coti);
+                      const restUSD = Math.max(0, presUSD - senaUSD);
+                      const restTxt = monPres === 'USD'
+                          ? fmtMonto(restUSD, 'USD')
+                          : fmtMonto(restUSD * coti, 'ARS');
+                      lineaPago = restUSD <= 0.05
+                          ? `\nYa quedó todo cubierto con la seña.`
+                          : `\nDescontando la seña de ${fmtMonto(senaNum, monSena)}, te quedaría un saldo de *${restTxt}* al retirar.`;
+                  } else {
+                      lineaPago = `\nEl total queda en *${fmtMonto(presNum, monPres)}*.`;
+                  }
+              }
+              texto = `${saludo} Te aviso que tu *${item.modelo}* ya quedó listo para retirar.${lineaPago}\nCuando quieras coordinamos para que pases a buscarlo.`;
+          } else if (est === 'Presupuesto pasado') {
+              const presTxt = esCliente && presNum > 0
+                  ? ` El presupuesto por ${item.falla} queda en *${fmtMonto(presNum, monPres)}*.`
+                  : ` Quedamos a la espera para confirmar el trabajo de ${item.falla}.`;
+              texto = `${saludo} Te escribo por tu *${item.modelo}*.${presTxt}\nAvisame si querés que avancemos así ya nos ponemos con eso.`;
+          } else if (est === 'Esperando repuesto') {
+              texto = `${saludo} Te actualizo sobre tu *${item.modelo}*: estamos esperando que llegue el repuesto para hacer el trabajo. Apenas esté listo te escribo.`;
+          } else if (est === 'Sin solución') {
+              texto = `${saludo} Te escribo por tu *${item.modelo}*. Ya lo revisamos completo y lamentablemente no tiene solución viable. Cuando quieras coordinamos para que lo pases a retirar.`;
+          } else {
+              texto = `${saludo} Te actualizo sobre tu *${item.modelo}*: actualmente está *${est.toLowerCase()}*. Cualquier novedad te aviso por acá.`;
+          }
+
+          navigator.clipboard.writeText(texto);
+          setCopiadoId(`aviso_${item.id}`);
+          setTimeout(() => setCopiadoId(prev => (prev === `aviso_${item.id}` ? null : prev)), 2500);
+      };
+        
+        const copiarCertificadoGarantia = (item) => {
           const eq = item.equipoOriginal || {};
           const fechaEnt = item.fecha || new Date(item.fechaTimestamp || item.id).toLocaleDateString('es-AR');
           const esBat = esTextoBateria(eq.falla) || esTextoBateria(item.repuestoUsado);
@@ -2484,7 +2538,8 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
               extMoneda: 'ARS',
               extProveedor: '',
               abiertoPreviamente: equipo.reparadoAntesIngreso === 'si' ? 'si' : '',
-              detalleAbiertoPreviamente: equipo.detalleReparadoIngreso || ''
+              detalleAbiertoPreviamente: equipo.detalleReparadoIngreso || '',
+              checklistEntrega: []
           });
           setVista('reparacionesFin');
       };
@@ -2572,6 +2627,7 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
               diasGarantia: diasG, historialGarantia: [],
               abiertoPreviamente: nuevaReparacionFinalizada.abiertoPreviamente,
               detalleAbiertoPreviamente: nuevaReparacionFinalizada.abiertoPreviamente === 'si' ? (nuevaReparacionFinalizada.detalleAbiertoPreviamente || '').trim() : '',
+              checklistEntrega: Array.isArray(nuevaReparacionFinalizada.checklistEntrega) ? nuevaReparacionFinalizada.checklistEntrega : [],
               montoCobradoOriginal: montoFin, monedaCobroOriginal: nuevaReparacionFinalizada.monedaCobro,
               montoCobrado: mUSD, monedaCobro: 'USD', montoAdeudadoRestante: cubiertoConSena ? 0 : restanteInicialUSD, 
               estadoCobro: equipo.origen === 'cliente' ? (cubiertoConSena ? 'cobrado' : 'pendiente') : 'enviado_cobrar',
@@ -2632,8 +2688,7 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
               log = generarLog('Finalizó Reparación Cliente', `Entregó ${equipo.modelo} a ${equipo.clienteNombre} (${diasG}d gtía).${senaOrigNum > 0 ? ` Se descontó seña de ${senaOrigNum} ${senaOrigMon}.` : ' Queda Pendiente.'}`, regFin);
           }
           guardarEnNube({ ...db, ...dbUpd, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
-          setNuevaReparacionFinalizada({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '' });
-      };
+          setNuevaReparacionFinalizada({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '', checklistEntrega: [] });
       const cobrarReparacionClienteParcial = (e, item) => {
           e.preventDefault();
           if (!panelCobroReparacion.metodoPago || !panelCobroReparacion.montoCobro) return alert('Completá método y monto.');
@@ -4562,6 +4617,9 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                         ))}
                         <option value="todos">📅 Todos los meses (Histórico)</option>
                       </select>
+                        <button type="button" onClick={() => exportarGastosCSV(gastosSueltosFiltrados, gastosFijosFiltrados.filter(esGastoFijoActivo), formatearNombreMes(filtroMesGastos), db.cotizacionDolar)} className="bg-emerald-950/70 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5" title="Exportar gastos filtrados a Excel (.csv)">
+                        <i className="fa-solid fa-file-excel"></i> CSV
+                      </button>
                     </div>
 
                     <div className="bg-slate-950 p-1 rounded-xl border border-slate-800 flex gap-1 w-full sm:w-auto">
@@ -4898,9 +4956,14 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                         <option value="todos">📅 Todos los meses (Histórico)</option>
                       </select>
                     </div>
-                    <p className="text-[11px] text-slate-400">
-                      Viendo: <strong className="text-white">{filtroMesVentas === 'todos' ? 'Histórico completo' : nombreMesBonus}</strong> • <span className="text-emerald-400 font-mono font-bold">{eqMesSel} eq.</span>{cargMesSel > 0 ? <span className="text-amber-300 font-mono font-bold"> • {cargMesSel} carg.</span> : ''}
-                    </p>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <p className="text-[11px] text-slate-400">
+                        Viendo: <strong className="text-white">{filtroMesVentas === 'todos' ? 'Histórico completo' : nombreMesBonus}</strong> • <span className="text-emerald-400 font-mono font-bold">{eqMesSel} eq.</span>{cargMesSel > 0 ? <span className="text-amber-300 font-mono font-bold"> • {cargMesSel} carg.</span> : ''}
+                      </p>
+                      <button type="button" onClick={() => exportarVentasCSV((db.ventas || []).filter(v => filtroMesVentas === 'todos' || obtenerMesKeyVenta(v) === filtroMesVentas), formatearNombreMes(filtroMesVentas), db.cotizacionDolar)} className="bg-emerald-950/70 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-2.5 py-1 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5" title="Exportar ventas del período a Excel (.csv)">
+                        <i className="fa-solid fa-file-excel"></i> CSV
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-3 gap-3">
@@ -5402,7 +5465,11 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                                                 <i className="fa-solid fa-check-double"></i>
                                                 <span>Finalizar</span>
                                               </button>
-                                              <button type="button" onClick={() => copiarComprobanteRecepcion(item)} className={`px-2.5 h-8 rounded-lg transition-colors text-xs font-bold flex items-center gap-1 ${copiadoId === `rec_${item.id}` ? 'bg-emerald-600 text-white' : 'bg-cyan-950 hover:bg-cyan-800 text-cyan-300 border border-cyan-500/40'}`} title="Copiar Comprobante de Recepción">
+                                              <button type="button" onClick={() => copiarAvisoTaller(item)} className={`px-2.5 h-8 rounded-lg transition-colors text-xs font-bold flex items-center gap-1 ${copiadoId === `aviso_${item.id}` ? 'bg-emerald-600 text-white' : estActual === 'Listo / A retirar' ? 'bg-emerald-950 hover:bg-emerald-700 text-emerald-300 border border-emerald-500/60' : estActual === 'Presupuesto pasado' ? 'bg-purple-950 hover:bg-purple-700 text-purple-200 border border-purple-500/60' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'}`} title="Copiar aviso rápido para mandar por WhatsApp">
+                                                <i className={`fa-solid ${copiadoId === `aviso_${item.id}` ? 'fa-check' : 'fa-paper-plane'}`}></i>
+                                                <span>{copiadoId === `aviso_${item.id}` ? '¡Copiado!' : estActual === 'Listo / A retirar' ? 'Aviso Retiro' : estActual === 'Presupuesto pasado' ? 'Aviso Presup.' : 'Aviso'}</span>
+                                              </button>
+                                                <button type="button" onClick={() => copiarComprobanteRecepcion(item)} className={`px-2.5 h-8 rounded-lg transition-colors text-xs font-bold flex items-center gap-1 ${copiadoId === `rec_${item.id}` ? 'bg-emerald-600 text-white' : 'bg-cyan-950 hover:bg-cyan-800 text-cyan-300 border border-cyan-500/40'}`} title="Copiar Comprobante de Recepción">
                                                 <i className={`fa-solid ${copiadoId === `rec_${item.id}` ? 'fa-check' : 'fa-receipt'}`}></i>
                                                 <span>{copiadoId === `rec_${item.id}` ? '¡Copiado!' : 'Recibo'}</span>
                                               </button>
@@ -5671,7 +5738,37 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                           <input type="text" placeholder="Observación interna (Opcional — Ej: Faltaban tornillos / sellos rotos / pantalla o batería ya cambiada)" value={nuevaReparacionFinalizada.detalleAbiertoPreviamente || ''} onChange={e => setNuevaReparacionFinalizada({...nuevaReparacionFinalizada, detalleAbiertoPreviamente: e.target.value})} className="w-full bg-slate-950 border border-amber-500/50 rounded-lg px-3 py-1.5 text-white text-xs fade-in focus:outline-none" />
                         )}
                       </div>
-                      <button type="submit" className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2.5 rounded-xl transition text-xs shadow-md">Finalizar Reparación</button>
+                      {/* CHECKLIST TÉCNICO PRE-ENTREGA (OPCIONAL — SALE EN EL PDF DE GARANTÍA) */}
+                      <div className="bg-slate-900 border border-emerald-500/30 rounded-xl p-3 space-y-2">
+                        <div className="flex justify-between items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-black text-emerald-400 uppercase tracking-wider">
+                            <i className="fa-solid fa-list-check mr-1.5"></i>Checklist Pre-Entrega (Opcional — Se imprime en PDF Garantía)
+                          </span>
+                          <button type="button" onClick={() => {
+                            const actuales = nuevaReparacionFinalizada.checklistEntrega || [];
+                            const todosMarcados = actuales.length === ITEMS_CHECKLIST_TALLER.length;
+                            setNuevaReparacionFinalizada({ ...nuevaReparacionFinalizada, checklistEntrega: todosMarcados ? [] : [...ITEMS_CHECKLIST_TALLER] });
+                          }} className="text-[10px] font-bold text-emerald-300 hover:text-white bg-emerald-950/70 border border-emerald-500/40 px-2 py-0.5 rounded-lg transition">
+                            {(nuevaReparacionFinalizada.checklistEntrega || []).length === ITEMS_CHECKLIST_TALLER.length ? 'Desmarcar todos' : '✓ Marcar todos OK'}
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ITEMS_CHECKLIST_TALLER.map(chk => {
+                            const listaChk = nuevaReparacionFinalizada.checklistEntrega || [];
+                            const activo = listaChk.includes(chk);
+                            return (
+                              <button key={chk} type="button" onClick={() => {
+                                const nuevaLista = activo ? listaChk.filter(x => x !== chk) : [...listaChk, chk];
+                                setNuevaReparacionFinalizada({ ...nuevaReparacionFinalizada, checklistEntrega: nuevaLista });
+                              }} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition flex items-center gap-1.5 ${activo ? 'bg-emerald-600 text-white border-emerald-400 shadow-sm' : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'}`}>
+                                <i className={`fa-solid ${activo ? 'fa-square-check' : 'fa-regular fa-square'} text-[10px]`}></i>
+                                <span>{chk}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                        <button type="submit" className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-2.5 rounded-xl transition text-xs shadow-md">Finalizar Reparación</button>
                     </form>
                   </div>
 
@@ -5742,9 +5839,14 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                   </div>
 
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-lg">
-                    <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800 pb-2.5 mb-4">
+                    <div className="flex justify-between items-center gap-2 border-b border-slate-800 pb-2.5 mb-4">
+                      <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
                         Historial de Reparaciones <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded ml-1.5">{reparacionesFiltradas.length}</span>
-                    </h4>
+                      </h4>
+                      <button type="button" onClick={() => exportarHistorialTallerCSV(reparacionesFiltradas, db.cotizacionDolar)} className="bg-emerald-950/70 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1.5" title="Exportar reparaciones filtradas a Excel (.csv)">
+                        <i className="fa-solid fa-file-excel"></i> Exportar CSV
+                      </button>
+                    </div>
                     <div className="space-y-3">
                       {reparacionesFiltradas.length === 0 ? <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">No hay resultados.</p> : reparacionesFiltradas.map(item => {
                           const esPendiente = item.estadoCobro === 'pendiente';
@@ -5762,7 +5864,13 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                                 </div>
                                 <p className="text-xs text-slate-400 mt-1">Reparación: <strong className="text-slate-300">{item.equipoOriginal.falla}</strong></p>
                                 {item.repuestoUsado && <p className="text-[11px] text-amber-400 mt-0.5"><i className="fa-solid fa-box mr-1"></i> Repuesto: {item.repuestoUsado} {item.repuestoProveedor && `[Prov: ${item.repuestoProveedor}]`} (Costo: {formatDinero(convertirParaMostrar(item.costoRepuestoUSD, 'USD', item.monedaCobroOriginal), item.monedaCobroOriginal)})</p>}
-                                {item.abiertoPreviamente === 'si' && (
+                                {Array.isArray(item.checklistEntrega) && item.checklistEntrega.length > 0 && (
+                                  <p className="text-[10px] text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded px-2 py-0.5 mt-1 inline-block mr-1.5">
+                                    <i className="fa-solid fa-list-check text-emerald-400 mr-1"></i>
+                                    <strong>Control OK:</strong> {item.checklistEntrega.join(' • ')}
+                                  </p>
+                                )}
+                                  {item.abiertoPreviamente === 'si' && (
                                   <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-2 py-0.5 mt-1 inline-block">
                                     <i className="fa-solid fa-triangle-exclamation text-amber-400 mr-1"></i>
                                     <strong>Previamente abierto/manipulado:</strong> {item.detalleAbiertoPreviamente || 'Detectado al abrir el equipo.'}
@@ -7207,6 +7315,9 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
                           ))}
                           <button type="button" onClick={descargarPDFCierreMensual} className="w-full sm:w-auto bg-purple-950 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 shadow-md" title="Descargar resumen ejecutivo del período en PDF (1 hoja)">
                             <i className="fa-solid fa-file-pdf text-rose-400"></i> PDF Cierre
+                          </button>
+                            <button type="button" onClick={() => exportarResumenContableCSV({ balanceFinanciero, cotizacionDolar: db.cotizacionDolar, patrimonioNetoRealUSD, tBillUSD, tBillArcaUSD, tBillNoArcaUSD, tStkUSD, tActFisUSD, tDeudCobUSD, tCobPendTallUSD, tDeudPenUSD })} className="w-full sm:w-auto bg-emerald-950 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/50 px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 shadow-md" title="Exportar resumen contable y trazabilidad ARCA a Excel (.csv)">
+                            <i className="fa-solid fa-file-excel"></i> Excel / CSV
                           </button>
                         </div>
                       </div>
