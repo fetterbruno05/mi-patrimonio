@@ -3,11 +3,11 @@ import {
   SELLADOS_DEFAULT,
   CONFIG_ARMADOR_DEFAULT,
   normalizarModelo,
+  normalizarColor,
   normalizarAlmacenamiento,
   formatearAlmacenamiento,
   extraerMetaModelo,
   claveModeloCap,
-  capitalizar,
   parsearIconnecture,
   parsearNico,
   parsearRoman,
@@ -33,6 +33,19 @@ const EMOJI_LINEA = {
   '12': '📱',
   '11': '📱'
 };
+
+const PIE_SELLADOS = [
+  '📱 ¡Todos nuestros equipos incluyen! 🎁',
+  '',
+  '✅ Funda protectora.',
+  '✅ Vidrio templado.',
+  '✅ Cable cargador.',
+  '✅ Garantía oficial de 1 año.',
+  '✅ Traspaso completo de todos tus datos.',
+  '✅ Asesoramiento y ayuda para activar tu eSIM.',
+  '',
+  '🙌 ¡Nos encargamos de todo para que te lleves tu iPhone listo para usar, sin preocuparte por nada! 📲✨'
+].join('\n');
 
 const sanitizarCfg = (c) => {
   const base = { ...CONFIG_ARMADOR_DEFAULT, ...(c || {}) };
@@ -78,7 +91,6 @@ export default function ArmadorListas({
   const selladosNube = useMemo(() => sanitizarSellados(catalogo?.sellados), [catalogo?.sellados]);
   const cfgNube = useMemo(() => sanitizarCfg(catalogo?.config), [catalogo?.config]);
 
-  // Estado local instantáneo para escribir precios y márgenes sin lag de red
   const [cfgLocal, setCfgLocal] = useState(cfgNube);
   const [selladosLocal, setSelladosLocal] = useState(selladosNube);
   const [guardadoOk, setGuardadoOk] = useState(false);
@@ -111,13 +123,11 @@ export default function ArmadorListas({
     );
   }, [cfgLocal, cfgNube, selladosLocal, selladosNube]);
 
-  // Paneles desplegables
   const [panelAbierto, setPanelAbierto] = useState(itemsUsados.length === 0 ? 'cargar' : '');
   const [textosPegado, setTextosPegado] = useState({ iconnecture: '', nico: '', roman: '', genaro: '' });
   const [textoPegadoSellados, setTextoPegadoSellados] = useState('');
   const [nuevoSellado, setNuevoSellado] = useState({ modelo: '', almacenamiento: '256GB', color: 'Todos los colores', precioUSD: '' });
 
-  // Alta individual de 1 equipo
   const [formUno, setFormUno] = useState({
     proveedor: 'iConnecture',
     esSellado: false,
@@ -131,10 +141,8 @@ export default function ArmadorListas({
     descuentoDetalleUSD: ''
   });
 
-  // Edición puntual de un usado
   const [editandoItem, setEditandoItem] = useState(null);
 
-  // Filtros combinables
   const [estrategia, setEstrategia] = useState('inteligente');
   const [filtroCond, setFiltroCond] = useState('todos');
   const [filtroProv, setFiltroProv] = useState('todos');
@@ -145,11 +153,11 @@ export default function ArmadorListas({
   const [busqueda, setBusqueda] = useState('');
   const [excluidosIds, setExcluidosIds] = useState({});
 
-  // Modo Oferta + Opciones de texto al cliente
   const [modoOferta, setModoOferta] = useState(false);
   const [ofertaTipo, setOfertaTipo] = useState('usd');
   const [ofertaValor, setOfertaValor] = useState('30');
   const [incluirPesos, setIncluirPesos] = useState(false);
+  const [agruparIguales, setAgruparIguales] = useState(true);
   const [copiadoEstado, setCopiadoEstado] = useState('');
 
   const persistir = (patch, accionLog, detalleLog) => {
@@ -187,7 +195,6 @@ export default function ArmadorListas({
     });
   };
 
-  // Procesar 1 o todas las listas pegadas
   const procesarListasPegadas = (soloProveedor = null) => {
     const mapParsers = [
       { key: 'iconnecture', nombre: 'iConnecture', fn: parsearIconnecture },
@@ -239,7 +246,7 @@ export default function ArmadorListas({
         id: `sel_${Date.now()}`,
         modelo: modNorm,
         almacenamiento: capNorm,
-        color: capitalizar(formUno.color || 'Todos los colores'),
+        color: normalizarColor(formUno.color || 'Todos los colores'),
         precioUSD: pFinal,
         activo: true,
         detalle: formUno.detalle.trim()
@@ -254,7 +261,7 @@ export default function ArmadorListas({
         proveedor: formUno.proveedor,
         modelo: modNorm,
         almacenamiento: capNorm,
-        color: capitalizar(formUno.color || 'Consultar'),
+        color: normalizarColor(formUno.color || 'Consultar'),
         bateriaReal: parseInt(formUno.bateriaReal, 10) || 100,
         esSellado: false,
         costoUSD: costoNum,
@@ -281,11 +288,11 @@ export default function ArmadorListas({
     setPanelAbierto('');
   };
 
-  // Cálculo de precio final al cliente para cada usado
   const calcularPrecioItem = (item) => {
     const batReal = parseInt(item.bateriaReal, 10) || 100;
     const batMostrada = item.esSellado ? 100 : (batReal <= 87 ? 100 : batReal);
     const fueAjustadaBat = !item.esSellado && batReal <= 87;
+    const colorNorm = normalizarColor(item.color);
     const claveMC = claveModeloCap(item.modelo, item.almacenamiento);
     const base100 = parseFloat(cfg.preciosBase100?.[claveMC]) || 0;
     const descDetalle = parseFloat(item.descuentoDetalleUSD) || 0;
@@ -323,6 +330,7 @@ export default function ArmadorListas({
 
     return {
       ...item,
+      color: colorNorm,
       claveMC,
       batMostrada,
       fueAjustadaBat,
@@ -333,7 +341,7 @@ export default function ArmadorListas({
     };
   };
 
-  // Motor de consolidación y prioridad (iConnecture > Externo faltante > Externo mejor precio)
+  // NUEVA REGLA DE PRIORIDAD: compara equipo contra equipo (Modelo + Cap + Color + Batería)
   const { usadosConsolidados, modelosDetectadosBase100, conteosProv } = useMemo(() => {
     const evaluados = itemsUsados.map(calcularPrecioItem);
 
@@ -365,9 +373,14 @@ export default function ArmadorListas({
     });
 
     const propiosPorMC = {};
+    const propiosPorMCColor = {};
     evaluados.filter(i => i.proveedor === 'iConnecture').forEach(it => {
       if (!propiosPorMC[it.claveMC]) propiosPorMC[it.claveMC] = [];
       propiosPorMC[it.claveMC].push(it);
+
+      const claveColor = `${it.claveMC}|${it.color.toLowerCase()}`;
+      if (!propiosPorMCColor[claveColor]) propiosPorMCColor[claveColor] = [];
+      propiosPorMCColor[claveColor].push(it);
     });
 
     const difMin = parseFloat(cfg.difMinimaMejorPrecio) || 0;
@@ -386,12 +399,20 @@ export default function ArmadorListas({
 
       const externosCandidatos = [];
       evaluados.filter(i => i.proveedor !== 'iConnecture').forEach(ext => {
-        const propiosMismo = propiosPorMC[ext.claveMC];
-        if (!propiosMismo || propiosMismo.length === 0) {
+        const propiosMismoMC = propiosPorMC[ext.claveMC];
+        const claveColor = `${ext.claveMC}|${ext.color.toLowerCase()}`;
+        const propiosMismoColor = propiosPorMCColor[claveColor];
+
+        if (!propiosMismoMC || propiosMismoMC.length === 0) {
           externosCandidatos.push({ ...ext, motivoIngreso: 'faltante' });
+        } else if (!propiosMismoColor || propiosMismoColor.length === 0) {
+          externosCandidatos.push({ ...ext, motivoIngreso: 'color_nuevo' });
         } else {
-          const minPropioUSD = Math.min(...propiosMismo.map(p => p.precioFinalUSD));
-          if (ext.precioFinalUSD <= (minPropioUSD - difMin)) {
+          const maxBatPropio = Math.max(...propiosMismoColor.map(p => p.batMostrada));
+          const minPropioUSD = Math.min(...propiosMismoColor.map(p => p.precioFinalUSD));
+          if (ext.batMostrada > maxBatPropio) {
+            externosCandidatos.push({ ...ext, motivoIngreso: 'mejor_bateria' });
+          } else if (ext.precioFinalUSD <= (minPropioUSD - difMin)) {
             externosCandidatos.push({
               ...ext,
               motivoIngreso: 'mejor_precio',
@@ -401,10 +422,16 @@ export default function ArmadorListas({
         }
       });
 
+      // Entre externos idénticos (mismo modelo, cap, color, batería y detalle), gana el más barato / mayor margen
       const mapaExtUnico = {};
       externosCandidatos.forEach(ext => {
-        const firma = `${ext.claveMC}|${ext.color.toLowerCase()}|${ext.batMostrada}`;
-        if (!mapaExtUnico[firma] || ext.precioFinalUSD < mapaExtUnico[firma].precioFinalUSD) {
+        const firma = `${ext.claveMC}|${ext.color.toLowerCase()}|${ext.batMostrada}|${(ext.detalle || '').toLowerCase()}`;
+        const previo = mapaExtUnico[firma];
+        if (
+          !previo ||
+          ext.precioFinalUSD < previo.precioFinalUSD ||
+          (ext.precioFinalUSD === previo.precioFinalUSD && ext.costoUSD < previo.costoUSD)
+        ) {
           mapaExtUnico[firma] = ext;
         }
       });
@@ -426,12 +453,13 @@ export default function ArmadorListas({
     return { usadosConsolidados: resultado, modelosDetectadosBase100: listaMC, conteosProv: cProv };
   }, [itemsUsados, cfg, estrategia]);
 
-  // Unificar Usados + Sellados activos y aplicar filtros combinables
   const catalogoVisible = useMemo(() => {
     const selladosEval = sellados
       .filter(s => s.activo !== false)
       .map(s => ({
         ...s,
+        color: normalizarColor(s.color || 'Todos los colores'),
+        claveMC: claveModeloCap(s.modelo, s.almacenamiento),
         proveedor: 'Sellados',
         esSellado: true,
         bateriaReal: 100,
@@ -489,45 +517,111 @@ export default function ArmadorListas({
     return Math.max(0, Math.round(precioUSD - val));
   };
 
-  const { textoClienteCompleto, partesIG } = useMemo(() => {
-    if (itemsParaCliente.length === 0) return { textoClienteCompleto: '', partesIG: [] };
+  // Agrupador limpio para salida al cliente (y puentes a Cuotas / Plan Canje)
+  const gruposCliente = useMemo(() => {
+    if (itemsParaCliente.length === 0) return [];
 
-    const selladosSel = itemsParaCliente.filter(i => i.esSellado);
-    const usadosSel = itemsParaCliente.filter(i => !i.esSellado);
+    if (!agruparIguales) {
+      return itemsParaCliente.map(it => {
+        const pNormal = it.precioFinalUSD;
+        const pFinal = calcularPrecioOferta(pNormal);
+        return {
+          key: it.id,
+          esSellado: it.esSellado,
+          modelo: it.modelo,
+          almacenamiento: it.almacenamiento,
+          meta: it.meta,
+          detalle: (it.detalle || '').trim(),
+          colores: [it.color],
+          coloresTexto: it.color,
+          minBat: it.batMostrada,
+          maxBat: it.batMostrada,
+          batTexto: `${it.batMostrada}%`,
+          pNormal,
+          pFinal,
+          cantidad: 1
+        };
+      });
+    }
 
-    const formatearRenglon = (it) => {
+    const mapa = new Map();
+    itemsParaCliente.forEach(it => {
       const pNormal = it.precioFinalUSD;
       const pFinal = calcularPrecioOferta(pNormal);
-      const arsStr = incluirPesos ? ` ($${Math.round(pFinal * coti).toLocaleString('es-AR')} ARS)` : '';
-      const precioTxt = modoOferta && pFinal < pNormal
-        ? `🔥 ~$${pNormal}~ ➔ *$${pFinal} USD*${arsStr}`
-        : `💵 $${pFinal} USD${arsStr}`;
+      const det = (it.detalle || '').trim();
+      const tierBat = it.esSellado ? 'sel' : (it.batMostrada === 100 ? '100' : 'sub');
+      const key = `${it.esSellado ? 'S' : 'U'}|${it.claveMC}|${pNormal}|${pFinal}|${tierBat}|${det.toLowerCase()}`;
 
-      const capTxt = formatearAlmacenamiento(it.almacenamiento);
-      const detTxt = it.detalle ? ` | 📝 ${it.detalle}` : '';
-
-      if (it.esSellado) {
-        const colTxt = it.color ? ` | 🎨 ${it.color}` : '';
-        return `- ${it.modelo} | ${capTxt} | 📦 Sellado${colTxt}${detTxt} | ${precioTxt}`;
+      if (!mapa.has(key)) {
+        mapa.set(key, {
+          key,
+          esSellado: it.esSellado,
+          modelo: it.modelo,
+          almacenamiento: it.almacenamiento,
+          meta: it.meta,
+          detalle: det,
+          colores: [it.color],
+          minBat: it.batMostrada,
+          maxBat: it.batMostrada,
+          pNormal,
+          pFinal,
+          cantidad: 1
+        });
+      } else {
+        const g = mapa.get(key);
+        if (it.color && !g.colores.some(c => c.toLowerCase() === it.color.toLowerCase())) {
+          g.colores.push(it.color);
+        }
+        if (it.batMostrada < g.minBat) g.minBat = it.batMostrada;
+        if (it.batMostrada > g.maxBat) g.maxBat = it.batMostrada;
+        g.cantidad += 1;
       }
-      return `- ${it.modelo} | ${capTxt} | 🔋 ${it.batMostrada}% | 🎨 ${it.color}${detTxt} | ${precioTxt}`;
+    });
+
+    return Array.from(mapa.values()).map(g => ({
+      ...g,
+      coloresTexto: g.colores.join(', '),
+      batTexto: g.minBat === g.maxBat ? `${g.minBat}%` : `${g.minBat}-${g.maxBat}%`
+    }));
+  }, [itemsParaCliente, agruparIguales, modoOferta, ofertaTipo, ofertaValor]);
+
+  const { textoClienteCompleto, partesIG } = useMemo(() => {
+    if (gruposCliente.length === 0) return { textoClienteCompleto: '', partesIG: [] };
+
+    const selladosSel = gruposCliente.filter(g => g.esSellado);
+    const usadosSel = gruposCliente.filter(g => !g.esSellado);
+
+    const formatearRenglon = (g) => {
+      const arsStr = incluirPesos ? ` ($${Math.round(g.pFinal * coti).toLocaleString('es-AR')} ARS)` : '';
+      const precioTxt = modoOferta && g.pFinal < g.pNormal
+        ? `🔥 ~$${g.pNormal}~ ➔ *$${g.pFinal} USD*${arsStr}`
+        : `💵 $${g.pFinal} USD${arsStr}`;
+
+      const capTxt = formatearAlmacenamiento(g.almacenamiento);
+      const detTxt = g.detalle ? ` | 📝 ${g.detalle}` : '';
+
+      if (g.esSellado) {
+        const colTxt = g.coloresTexto ? ` | 🎨 ${g.coloresTexto}` : '';
+        return `- ${g.modelo} | ${capTxt} | 📦 Sellado${colTxt}${detTxt} | ${precioTxt}`;
+      }
+      return `- ${g.modelo} | ${capTxt} | 🔋 ${g.batTexto} | 🎨 ${g.coloresTexto}${detTxt} | ${precioTxt}`;
     };
 
     const agruparPorLinea = (lista, sufijoTitulo = '') => {
       const mapa = {};
-      lista.forEach(it => {
-        const lin = it.meta.linea || 'Otro';
-        if (!mapa[lin]) mapa[lin] = { linea: lin, genNum: it.meta.genNum, items: [] };
-        mapa[lin].items.push(it);
+      lista.forEach(g => {
+        const lin = g.meta.linea || 'Otro';
+        if (!mapa[lin]) mapa[lin] = { linea: lin, genNum: g.meta.genNum, items: [] };
+        mapa[lin].items.push(g);
       });
       return Object.values(mapa)
         .sort((a, b) => b.genNum - a.genNum)
-        .map(g => {
-          const em = EMOJI_LINEA[g.linea] || '📱';
-          const tit = g.linea === 'Otro'
+        .map(gr => {
+          const em = EMOJI_LINEA[gr.linea] || '📱';
+          const tit = gr.linea === 'Otro'
             ? `📱 OTROS EQUIPOS${sufijoTitulo}`
-            : `📱 LÍNEA iPHONE ${g.linea}${sufijoTitulo} ${em}`;
-          return [tit, ...g.items.map(formatearRenglon)].join('\n');
+            : `📱 LÍNEA iPHONE ${gr.linea}${sufijoTitulo} ${em}`;
+          return [tit, ...gr.items.map(formatearRenglon)].join('\n');
         });
     };
 
@@ -540,27 +634,23 @@ export default function ArmadorListas({
     }
 
     const pies = [];
-    if (selladosSel.length > 0) {
-      pies.push('✅ Equipo nuevo, sellado de fábrica.\n📦 Se entrega con funda, vidrio templado, cable cargador y garantía oficial de Apple por 1 año.');
-    }
-    if (usadosSel.length > 0) {
-      pies.push('✅ Equipos testeados con garantía.');
-    }
     if (incluirPesos) {
       pies.push('⚠️ Valores en pesos sujetos a cotización del dólar del día.');
     }
-    pies.push('📲 Consultanos por disponibilidad y formas de pago.');
+    if (selladosSel.length > 0) {
+      pies.push(PIE_SELLADOS);
+    }
 
     const encabezado = modoOferta ? `🔥 OFERTAS ESPECIALES DISPONIBLES 🔥` : '';
-    const pieStr = pies.join('\n');
+    const pieStr = pies.join('\n\n');
 
-    const textoFull = `${encabezado ? `*${encabezado}*\n\n` : ''}${bloques.join('\n\n')}\n\n${pieStr}`;
+    const textoFull = `${encabezado ? `*${encabezado}*\n\n` : ''}${bloques.join('\n\n')}${pieStr ? `\n\n${pieStr}` : ''}`;
     const partes = dividirEnPartesIG
       ? dividirEnPartesIG(bloques, { encabezado, pie: pieStr, limite: 990 })
       : [{ indice: 0, cantidad: bloques.length, texto: textoFull, chars: textoFull.length }];
 
     return { textoClienteCompleto: textoFull, partesIG: partes };
-  }, [itemsParaCliente, modoOferta, ofertaTipo, ofertaValor, incluirPesos, coti, dividirEnPartesIG]);
+  }, [gruposCliente, modoOferta, incluirPesos, coti, dividirEnPartesIG]);
 
   const eliminarEquipo = (item) => {
     if (!window.confirm(`¿Eliminar ${item.modelo} ${item.almacenamiento} (${item.color}) del catálogo?`)) return;
@@ -596,7 +686,7 @@ export default function ArmadorListas({
       ...u,
       modelo: normalizarModelo(editandoItem.modelo),
       almacenamiento: normalizarAlmacenamiento(editandoItem.almacenamiento),
-      color: capitalizar(editandoItem.color),
+      color: normalizarColor(editandoItem.color),
       bateriaReal: parseInt(editandoItem.bateriaReal, 10) || 100,
       costoUSD: parseFloat(editandoItem.costoUSD) || 0,
       precioManualUSD: editandoItem.precioManualUSD === '' ? null : (parseFloat(editandoItem.precioManualUSD) || 0),
@@ -608,25 +698,23 @@ export default function ArmadorListas({
   };
 
   const enviarACuotas = () => {
-    if (itemsParaCliente.length === 0) return alert('No hay equipos visibles para mandar a Cuotas.');
-    const lista = itemsParaCliente.map(it => {
-      const pFinal = calcularPrecioOferta(it.precioFinalUSD);
-      const capTxt = formatearAlmacenamiento(it.almacenamiento);
-      const tit = it.esSellado
-        ? `${it.modelo} | ${capTxt} | 📦 Sellado${it.color ? ` | ${it.color}` : ''}`
-        : `${it.modelo} | ${capTxt} | 🔋 ${it.batMostrada}% | 🎨 ${it.color}${it.detalle ? ` (${it.detalle})` : ''}`;
-      return { id: Date.now() + Math.random(), concepto: tit, monto: pFinal, moneda: 'USD' };
+    if (gruposCliente.length === 0) return alert('No hay equipos visibles para mandar a Cuotas.');
+    const lista = gruposCliente.map(g => {
+      const capTxt = formatearAlmacenamiento(g.almacenamiento);
+      const tit = g.esSellado
+        ? `${g.modelo} | ${capTxt} | 📦 Sellado${g.coloresTexto ? ` | ${g.coloresTexto}` : ''}`
+        : `${g.modelo} | ${capTxt} | 🔋 ${g.batTexto} | 🎨 ${g.coloresTexto}${g.detalle ? ` (${g.detalle})` : ''}`;
+      return { id: Date.now() + Math.random(), concepto: tit, monto: g.pFinal, moneda: 'USD' };
     });
     onMandarACuotas(lista);
   };
 
   const enviarAPlanCanje = () => {
-    if (itemsParaCliente.length === 0) return alert('No hay equipos visibles para mandar a Plan Canje.');
-    const lineas = itemsParaCliente.map(it => {
-      const pFinal = calcularPrecioOferta(it.precioFinalUSD);
-      const capTxt = formatearAlmacenamiento(it.almacenamiento);
-      if (it.esSellado) return `${it.modelo} | ${capTxt} | 📦 Sellado | 🎨 ${it.color} | 💵 $${pFinal} USD`;
-      return `${it.modelo} | ${capTxt} | 🔋 ${it.batMostrada}% | 🎨 ${it.color}${it.detalle ? ` | ${it.detalle}` : ''} | 💵 $${pFinal} USD`;
+    if (gruposCliente.length === 0) return alert('No hay equipos visibles para mandar a Plan Canje.');
+    const lineas = gruposCliente.map(g => {
+      const capTxt = formatearAlmacenamiento(g.almacenamiento);
+      if (g.esSellado) return `${g.modelo} | ${capTxt} | 📦 Sellado | 🎨 ${g.coloresTexto} | 💵 $${g.pFinal} USD`;
+      return `${g.modelo} | ${capTxt} | 🔋 ${g.batTexto} | 🎨 ${g.coloresTexto}${g.detalle ? ` | ${g.detalle}` : ''} | 💵 $${g.pFinal} USD`;
     }).join('\n');
     onMandarAPlanCanje(lineas);
   };
@@ -710,7 +798,7 @@ export default function ArmadorListas({
               </div>
               <div>
                 <label className="text-[9px] font-bold text-rose-300 uppercase block mb-1">Dif. Mejor Precio ($)</label>
-                <input type="number" value={cfg.difMinimaMejorPrecio} onChange={e => actualizarCfgLocal('difMinimaMejorPrecio', e.target.value)} className="w-full bg-slate-950 border border-rose-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" title="Cuántos USD más barato tiene que ser un externo para competir con iConnecture" />
+                <input type="number" value={cfg.difMinimaMejorPrecio} onChange={e => actualizarCfgLocal('difMinimaMejorPrecio', e.target.value)} className="w-full bg-slate-950 border border-rose-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" title="Cuántos USD más barato tiene que ser un externo igual (mismo color y batería) para competir con iConnecture" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-slate-400 uppercase block mb-1">Extra Bat. ≤87% ($)</label>
@@ -807,7 +895,7 @@ export default function ArmadorListas({
               <input type="number" placeholder="USD" value={nuevoSellado.precioUSD} onChange={e => setNuevoSellado({ ...nuevoSellado, precioUSD: e.target.value })} className="col-span-1 sm:col-span-2 bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1.5 text-emerald-400 font-mono text-xs" />
               <button type="button" onClick={() => {
                 if (!nuevoSellado.modelo.trim() || !nuevoSellado.precioUSD) return alert('Completá modelo y precio USD.');
-                const item = { id: `sel_${Date.now()}`, modelo: normalizarModelo(nuevoSellado.modelo), almacenamiento: nuevoSellado.almacenamiento, color: nuevoSellado.color.trim() || 'Todos los colores', precioUSD: parseFloat(nuevoSellado.precioUSD) || 0, activo: true, detalle: '' };
+                const item = { id: `sel_${Date.now()}`, modelo: normalizarModelo(nuevoSellado.modelo), almacenamiento: nuevoSellado.almacenamiento, color: normalizarColor(nuevoSellado.color || 'Todos los colores'), precioUSD: parseFloat(nuevoSellado.precioUSD) || 0, activo: true, detalle: '' };
                 persistir({ sellados: [item, ...sellados] }, 'Sumó Sellado', `Agregó ${item.modelo} ${item.almacenamiento} sellado.`);
                 setNuevoSellado({ modelo: '', almacenamiento: '256GB', color: 'Todos los colores', precioUSD: '' });
               }} className="col-span-1 sm:col-span-2 bg-indigo-600 hover:bg-indigo-500 text-white font-black rounded-lg text-xs py-1.5">+ Sumar</button>
@@ -940,7 +1028,7 @@ export default function ArmadorListas({
           <div className="flex flex-wrap justify-between items-center gap-2">
             <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex gap-1 flex-wrap w-full sm:w-auto">
               {[
-                { id: 'inteligente', lbl: '🧠 Inteligente (Propio + Faltantes + Mejor $)' },
+                { id: 'inteligente', lbl: '🧠 Inteligente (Propio + Variedad + Mejor $)' },
                 { id: 'propio', lbl: '💜 Solo iConnecture' },
                 { id: 'todos', lbl: '🌐 Todo Mezclado' }
               ].map(est => (
@@ -1017,7 +1105,7 @@ export default function ArmadorListas({
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-lg">
         <div className="flex justify-between items-center border-b border-slate-800 pb-2">
           <h4 className="text-xs font-black text-white uppercase tracking-wider">
-            <i className="fa-solid fa-eye text-cyan-400 mr-1.5"></i>Vista Interna ({itemsParaCliente.length} de {catalogoVisible.length} incluidos)
+            <i className="fa-solid fa-eye text-cyan-400 mr-1.5"></i>Vista Interna ({itemsParaCliente.length} de {catalogoVisible.length} incluidos → {gruposCliente.length} renglones al cliente)
           </h4>
           {Object.keys(excluidosIds).length > 0 && (
             <button type="button" onClick={() => setExcluidosIds({})} className="text-[10px] text-cyan-400 hover:underline font-bold">Incluir todos</button>
@@ -1063,6 +1151,12 @@ export default function ArmadorListas({
                         )}
                         {item.motivoIngreso === 'faltante' && (
                           <span className="bg-cyan-950 border border-cyan-500/40 text-cyan-300 px-1.5 py-0.2 rounded text-[9px] font-bold">Cubre faltante</span>
+                        )}
+                        {item.motivoIngreso === 'color_nuevo' && (
+                          <span className="bg-pink-950/70 border border-pink-500/40 text-pink-300 px-1.5 py-0.2 rounded text-[9px] font-bold">🎨 Suma color</span>
+                        )}
+                        {item.motivoIngreso === 'mejor_bateria' && (
+                          <span className="bg-teal-950/70 border border-teal-500/40 text-teal-300 px-1.5 py-0.2 rounded text-[9px] font-bold">🔋 Mejor bat.</span>
                         )}
                       </div>
                       <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono mt-0.5 flex-wrap">
@@ -1122,6 +1216,10 @@ export default function ArmadorListas({
               </span>
             )}
             <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
+              <input type="checkbox" checked={agruparIguales} onChange={e => setAgruparIguales(e.target.checked)} className="accent-purple-500" />
+              Agrupar iguales
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
               <input type="checkbox" checked={incluirPesos} onChange={e => setIncluirPesos(e.target.checked)} className="accent-emerald-500" />
               Sumar ARS
             </label>
@@ -1131,10 +1229,10 @@ export default function ArmadorListas({
           </div>
 
           <div className="flex flex-wrap gap-1.5 w-full sm:w-auto">
-            <button type="button" onClick={enviarACuotas} disabled={itemsParaCliente.length === 0} className="disabled:opacity-40 bg-indigo-950 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/50 font-black px-3 py-2 rounded-xl text-xs transition">
+            <button type="button" onClick={enviarACuotas} disabled={gruposCliente.length === 0} className="disabled:opacity-40 bg-indigo-950 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/50 font-black px-3 py-2 rounded-xl text-xs transition">
               💳 A Cuotas
             </button>
-            <button type="button" onClick={enviarAPlanCanje} disabled={itemsParaCliente.length === 0} className="disabled:opacity-40 bg-purple-950 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 font-black px-3 py-2 rounded-xl text-xs transition">
+            <button type="button" onClick={enviarAPlanCanje} disabled={gruposCliente.length === 0} className="disabled:opacity-40 bg-purple-950 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 font-black px-3 py-2 rounded-xl text-xs transition">
               🔄 A Canje
             </button>
             <button type="button" onClick={() => copiarTexto(textoClienteCompleto, 'todo')} disabled={!textoClienteCompleto} className="flex-1 sm:flex-initial disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition shadow-md">
