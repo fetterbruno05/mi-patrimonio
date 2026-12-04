@@ -146,12 +146,16 @@ export default function ArmadorListas({
   const [estrategia, setEstrategia] = useState('inteligente');
   const [filtroCond, setFiltroCond] = useState('todos');
   const [filtroProv, setFiltroProv] = useState('todos');
-  const [filtroLinea, setFiltroLinea] = useState('todas');
-  const [filtroVariante, setFiltroVariante] = useState('todas');
+  const [filtroLineas, setFiltroLineas] = useState([]);
+  const [filtroVariantes, setFiltroVariantes] = useState([]);
   const [filtroCap, setFiltroCap] = useState('todas');
   const [filtroBat, setFiltroBat] = useState('todas');
   const [busqueda, setBusqueda] = useState('');
   const [excluidosIds, setExcluidosIds] = useState({});
+
+  const toggleChip = (setter, val) => {
+    setter(prev => (prev.includes(val) ? prev.filter(x => x !== val) : [...prev, val]));
+  };
 
   const [modoOferta, setModoOferta] = useState(false);
   const [ofertaTipo, setOfertaTipo] = useState('usd');
@@ -288,10 +292,14 @@ export default function ArmadorListas({
     setPanelAbierto('');
   };
 
+  // Cálculo de precio: cambio de batería (≤87% → 100%) SOLO aplica hasta línea 15 (línea 16+ mantiene batería real)
   const calcularPrecioItem = (item) => {
+    const meta = extraerMetaModelo(item.modelo);
     const batReal = parseInt(item.bateriaReal, 10) || 100;
-    const batMostrada = item.esSellado ? 100 : (batReal <= 87 ? 100 : batReal);
-    const fueAjustadaBat = !item.esSellado && batReal <= 87;
+    const admiteCambioBat = !item.esSellado && meta.genNum > 0 && meta.genNum < 16;
+    const fueAjustadaBat = admiteCambioBat && batReal <= 87;
+    const batMostrada = item.esSellado ? 100 : (fueAjustadaBat ? 100 : batReal);
+
     const colorNorm = normalizarColor(item.color);
     const claveMC = claveModeloCap(item.modelo, item.almacenamiento);
     const base100 = parseFloat(cfg.preciosBase100?.[claveMC]) || 0;
@@ -337,11 +345,11 @@ export default function ArmadorListas({
       precioFinalUSD,
       origenPrecio,
       margenNetoUSD,
-      meta: extraerMetaModelo(item.modelo)
+      meta
     };
   };
 
-  // NUEVA REGLA DE PRIORIDAD: compara equipo contra equipo (Modelo + Cap + Color + Batería)
+  // Prioridad inteligente: compara equipo contra equipo (Modelo + Cap + Color + Batería)
   const { usadosConsolidados, modelosDetectadosBase100, conteosProv } = useMemo(() => {
     const evaluados = itemsUsados.map(calcularPrecioItem);
 
@@ -422,7 +430,6 @@ export default function ArmadorListas({
         }
       });
 
-      // Entre externos idénticos (mismo modelo, cap, color, batería y detalle), gana el más barato / mayor margen
       const mapaExtUnico = {};
       externosCandidatos.forEach(ext => {
         const firma = `${ext.claveMC}|${ext.color.toLowerCase()}|${ext.batMostrada}|${(ext.detalle || '').toLowerCase()}`;
@@ -453,6 +460,7 @@ export default function ArmadorListas({
     return { usadosConsolidados: resultado, modelosDetectadosBase100: listaMC, conteosProv: cProv };
   }, [itemsUsados, cfg, estrategia]);
 
+  // Filtros múltiples combinables (chips múltiples + búsqueda separada por ",", "+" o "y")
   const catalogoVisible = useMemo(() => {
     const selladosEval = sellados
       .filter(s => s.activo !== false)
@@ -473,9 +481,10 @@ export default function ArmadorListas({
       }));
 
     const todos = [...selladosEval, ...usadosConsolidados];
-    const parsearBusqueda = (raw) => {
+
+    const parsearSubBusqueda = (raw) => {
       const limpio = String(raw || '').toLowerCase().trim();
-      if (!limpio) return { linea: null, variante: null, tokens: [] };
+      if (!limpio) return null;
 
       const norm = limpio
         .replace(/\bpro\s+max\b/g, '__promax__')
@@ -507,17 +516,16 @@ export default function ArmadorListas({
       return { linea, variante, tokens };
     };
 
-    const busq = parsearBusqueda(busqueda);
-    const lineaActiva = busq.linea || (filtroLinea !== 'todas' ? filtroLinea : null);
-    const varianteActiva = busq.variante || (filtroVariante !== 'todas' ? filtroVariante : null);
+    const subBusquedas = String(busqueda || '')
+      .split(/[,+]|\s+y\s+/i)
+      .map(parsearSubBusqueda)
+      .filter(Boolean);
 
     return todos.filter(it => {
       const varItem = /\b16e\b/i.test(it.modelo) ? 'e' : it.meta.variante;
       if (filtroCond === 'usados' && it.esSellado) return false;
       if (filtroCond === 'sellados' && !it.esSellado) return false;
       if (filtroProv !== 'todos' && it.proveedor !== filtroProv) return false;
-      if (lineaActiva && it.meta.linea !== lineaActiva) return false;
-      if (varianteActiva && varItem !== varianteActiva) return false;
       if (filtroCap !== 'todas' && it.almacenamiento !== filtroCap) return false;
 
       if (filtroBat === '100' && it.batMostrada < 100) return false;
@@ -526,10 +534,28 @@ export default function ArmadorListas({
       if (filtroBat === 'reemplazo' && !it.fueAjustadaBat) return false;
       if (filtroBat === 'detalles' && !it.detalle) return false;
 
-      if (busq.tokens.length > 0) {
+      if (subBusquedas.length > 0) {
         const blob = `${it.modelo} ${it.almacenamiento} ${formatearAlmacenamiento(it.almacenamiento)} ${it.color} ${it.proveedor} ${it.batMostrada}% ${it.precioFinalUSD} ${it.detalle || ''} ${it.esSellado ? 'sellado nuevo' : 'usado seminuevo'}`.toLowerCase();
-        if (!busq.tokens.every(t => blob.includes(t))) return false;
+        const coincideAlguno = subBusquedas.some(sb => {
+          if (sb.linea) {
+            if (it.meta.linea !== sb.linea) return false;
+          } else if (filtroLineas.length > 0 && !filtroLineas.includes(it.meta.linea)) {
+            return false;
+          }
+          if (sb.variante) {
+            if (varItem !== sb.variante) return false;
+          } else if (filtroVariantes.length > 0 && !filtroVariantes.includes(varItem)) {
+            return false;
+          }
+          if (sb.tokens.length > 0 && !sb.tokens.every(t => blob.includes(t))) return false;
+          return true;
+        });
+        if (!coincideAlguno) return false;
+      } else {
+        if (filtroLineas.length > 0 && !filtroLineas.includes(it.meta.linea)) return false;
+        if (filtroVariantes.length > 0 && !filtroVariantes.includes(varItem)) return false;
       }
+
       return true;
     }).sort((a, b) => {
       if (a.esSellado !== b.esSellado) return a.esSellado ? -1 : 1;
@@ -539,7 +565,7 @@ export default function ArmadorListas({
       if (capDiff !== 0) return capDiff;
       return a.precioFinalUSD - b.precioFinalUSD;
     });
-  }, [sellados, usadosConsolidados, filtroCond, filtroProv, filtroLinea, filtroVariante, filtroCap, filtroBat, busqueda]);
+  }, [sellados, usadosConsolidados, filtroCond, filtroProv, filtroLineas, filtroVariantes, filtroCap, filtroBat, busqueda]);
 
   const itemsParaCliente = useMemo(
     () => catalogoVisible.filter(it => !excluidosIds[it.id]),
@@ -838,8 +864,8 @@ export default function ArmadorListas({
                 <input type="number" value={cfg.difMinimaMejorPrecio} onChange={e => actualizarCfgLocal('difMinimaMejorPrecio', e.target.value)} className="w-full bg-slate-950 border border-rose-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" title="Cuántos USD más barato tiene que ser un externo igual (mismo color y batería) para competir con iConnecture" />
               </div>
               <div>
-                <label className="text-[9px] font-bold text-slate-400 uppercase block mb-1">Extra Bat. ≤87% ($)</label>
-                <input type="number" value={cfg.extraBat87} onChange={e => actualizarCfgLocal('extraBat87', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" title="Costo opcional a sumar en USD si un equipo viene con 87% o menos (cuando usa costo+margen)" />
+                <label className="text-[9px] font-bold text-slate-400 uppercase block mb-1">Extra Bat. ≤87% (≤15)</label>
+                <input type="number" value={cfg.extraBat87} onChange={e => actualizarCfgLocal('extraBat87', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" title="Costo opcional a sumar en USD si un equipo hasta línea 15 viene con 87% o menos (línea 16+ mantiene su batería real)" />
               </div>
             </div>
 
@@ -960,7 +986,7 @@ export default function ArmadorListas({
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2">
               <div>
                 <h4 className="text-xs font-black text-emerald-400 uppercase"><i className="fa-solid fa-battery-full mr-1.5"></i>Precios Base al 100% y Resta Automática por Batería</h4>
-                <p className="text-[11px] text-slate-400">Cargá todos los precios que necesites de corrido y al final tocá "Guardar Precios". (≤ 87% se muestra como 100%).</p>
+                <p className="text-[11px] text-slate-400">Cargá todos los precios de corrido y al final tocá "Guardar Precios". (≤ 87% pasa a 100% solo hasta línea 15; 16+ mantiene su batería real).</p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <label className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer shrink-0">
@@ -981,7 +1007,7 @@ export default function ArmadorListas({
                 <input type="number" value={cfg.descBat90_94} onChange={e => actualizarCfgLocal('descBat90_94', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
-                <label className="text-[9px] font-bold text-rose-400 uppercase block mb-1">Restar 88% - 89% (-USD)</label>
+                <label className="text-[9px] font-bold text-rose-400 uppercase block mb-1">Restar ≤ 89% (-USD)</label>
                 <input type="number" value={cfg.descBat88_89} onChange={e => actualizarCfgLocal('descBat88_89', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
             </div>
@@ -1089,9 +1115,9 @@ export default function ArmadorListas({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 text-xs">
-            <div className="col-span-2 sm:col-span-4 relative">
+            <div className="col-span-2 sm:col-span-6 relative">
               <i className="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-slate-500 text-[11px]"></i>
-              <input type="text" placeholder="Ej: 16 base, 16 pro, 16 pm 256 negro..." value={busqueda} onChange={e => setBusqueda(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-white text-xs focus:outline-none focus:border-purple-500" />
+              <input type="text" placeholder="Ej: 14 pro, 15 pro  •  15 base y 14 pro  •  16 pm 256..." value={busqueda} onChange={e => setBusqueda(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-white text-xs focus:outline-none focus:border-purple-500" />
               {busqueda && (
                 <button type="button" onClick={() => setBusqueda('')} className="absolute right-2 top-1.5 text-slate-400 hover:text-white text-xs px-1" title="Limpiar búsqueda"><i className="fa-solid fa-xmark"></i></button>
               )}
@@ -1104,24 +1130,16 @@ export default function ArmadorListas({
               <option value="Genaro">Genaro</option>
               <option value="Sellados">Sellados</option>
             </select>
-            <select value={filtroVariante} onChange={e => setFiltroVariante(e.target.value)} className="col-span-1 sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-bold">
-              <option value="todas">Modelo: Todos</option>
-              <option value="Base">Base</option>
-              <option value="Mini">Mini</option>
-              <option value="Plus">Plus</option>
-              <option value="Pro">Pro</option>
-              <option value="Pro Max">Pro Max</option>
-            </select>
             <select value={filtroCap} onChange={e => setFiltroCap(e.target.value)} className="col-span-1 sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-bold">
               <option value="todas">Cap: Todas</option>
               {['64GB', '128GB', '256GB', '512GB', '1TB'].map(c => <option key={c} value={c}>{c}</option>)}
             </select>
-            <select value={filtroBat} onChange={e => setFiltroBat(e.target.value)} className="col-span-1 sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-bold">
+            <select value={filtroBat} onChange={e => setFiltroBat(e.target.value)} className="col-span-2 sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-bold">
               <option value="todas">Bat: Todas</option>
               <option value="100">Solo 100%</option>
               <option value="95">95% o más</option>
               <option value="90">90% o más</option>
-              <option value="reemplazo">Ajustadas (≤87%)</option>
+              <option value="reemplazo">Ajustadas (≤87% hasta 15)</option>
               <option value="detalles">Con detalles/caja</option>
             </select>
           </div>
@@ -1129,21 +1147,24 @@ export default function ArmadorListas({
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10px] font-bold text-slate-500 uppercase mr-1 w-12">Línea:</span>
-              <button type="button" onClick={() => setFiltroLinea('todas')} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === 'todas' ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}>Todas</button>
-              {lineasDisponibles.map(l => (
-                <button key={l} type="button" onClick={() => setFiltroLinea(filtroLinea === l ? 'todas' : l)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === l ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
-                  {l}
-                </button>
-              ))}
-              {(filtroProv !== 'todos' || filtroLinea !== 'todas' || filtroVariante !== 'todas' || filtroCap !== 'todas' || filtroBat !== 'todas' || busqueda) && (
-                <button type="button" onClick={() => { setFiltroProv('todos'); setFiltroLinea('todas'); setFiltroVariante('todas'); setFiltroCap('todas'); setFiltroBat('todas'); setBusqueda(''); setExcluidosIds({}); }} className="ml-auto text-[10px] text-rose-400 hover:underline font-bold">Limpiar filtros</button>
+              <button type="button" onClick={() => setFiltroLineas([])} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLineas.length === 0 ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}>Todas</button>
+              {lineasDisponibles.map(l => {
+                const act = filtroLineas.includes(l);
+                return (
+                  <button key={l} type="button" onClick={() => toggleChip(setFiltroLineas, l)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${act ? 'bg-purple-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
+                    {l}
+                  </button>
+                );
+              })}
+              {(filtroProv !== 'todos' || filtroLineas.length > 0 || filtroVariantes.length > 0 || filtroCap !== 'todas' || filtroBat !== 'todas' || busqueda) && (
+                <button type="button" onClick={() => { setFiltroProv('todos'); setFiltroLineas([]); setFiltroVariantes([]); setFiltroCap('todas'); setFiltroBat('todas'); setBusqueda(''); setExcluidosIds({}); }} className="ml-auto text-[10px] text-rose-400 hover:underline font-bold">Limpiar filtros</button>
               )}
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10px] font-bold text-slate-500 uppercase mr-1 w-12">Modelo:</span>
+              <button type="button" onClick={() => setFiltroVariantes([])} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroVariantes.length === 0 ? 'bg-cyan-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}>Todos</button>
               {[
-                { id: 'todas', lbl: 'Todos' },
                 { id: 'Base', lbl: 'Base' },
                 { id: 'Plus', lbl: 'Plus' },
                 { id: 'Pro', lbl: 'Pro' },
@@ -1151,11 +1172,14 @@ export default function ArmadorListas({
                 { id: 'Air', lbl: 'Air' },
                 { id: 'Mini', lbl: 'Mini' },
                 { id: 'e', lbl: '16e' }
-              ].map(v => (
-                <button key={v.id} type="button" onClick={() => setFiltroVariante(filtroVariante === v.id ? 'todas' : v.id)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroVariante === v.id ? 'bg-cyan-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
-                  {v.lbl}
-                </button>
-              ))}
+              ].map(v => {
+                const act = filtroVariantes.includes(v.id);
+                return (
+                  <button key={v.id} type="button" onClick={() => toggleChip(setFiltroVariantes, v.id)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${act ? 'bg-cyan-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
+                    {v.lbl}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
