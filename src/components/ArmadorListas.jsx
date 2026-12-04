@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   SELLADOS_DEFAULT,
   CONFIG_ARMADOR_DEFAULT,
@@ -34,6 +34,36 @@ const EMOJI_LINEA = {
   '11': '📱'
 };
 
+const sanitizarCfg = (c) => {
+  const base = { ...CONFIG_ARMADOR_DEFAULT, ...(c || {}) };
+  const preciosLimpios = {};
+  Object.entries(base.preciosBase100 || {}).forEach(([k, v]) => {
+    if (v !== '' && v !== null && v !== undefined && !isNaN(parseFloat(v))) {
+      preciosLimpios[k] = parseFloat(v);
+    }
+  });
+  return {
+    margenIconnecture: parseFloat(base.margenIconnecture) || 0,
+    margenNico: parseFloat(base.margenNico) || 0,
+    margenRoman: parseFloat(base.margenRoman) || 0,
+    margenGenaro: parseFloat(base.margenGenaro) || 0,
+    externosUsanBase100: !!base.externosUsanBase100,
+    difMinimaMejorPrecio: parseFloat(base.difMinimaMejorPrecio) || 0,
+    extraBat87: parseFloat(base.extraBat87) || 0,
+    descBat95_99: parseFloat(base.descBat95_99) || 0,
+    descBat90_94: parseFloat(base.descBat90_94) || 0,
+    descBat88_89: parseFloat(base.descBat88_89) || 0,
+    preciosBase100: preciosLimpios
+  };
+};
+
+const sanitizarSellados = (lista) =>
+  (Array.isArray(lista) && lista.length > 0 ? lista : SELLADOS_DEFAULT).map(s => ({
+    ...s,
+    precioUSD: parseFloat(s.precioUSD) || 0,
+    activo: s.activo !== false
+  }));
+
 export default function ArmadorListas({
   catalogo = null,
   cotizacionDolar = 1500,
@@ -45,12 +75,41 @@ export default function ArmadorListas({
 }) {
   const coti = parseFloat(cotizacionDolar) || 1500;
   const itemsUsados = Array.isArray(catalogo?.itemsUsados) ? catalogo.itemsUsados : [];
-  const sellados = Array.isArray(catalogo?.sellados) && catalogo.sellados.length > 0 ? catalogo.sellados : SELLADOS_DEFAULT;
-  const cfg = {
-    ...CONFIG_ARMADOR_DEFAULT,
-    ...(catalogo?.config || {}),
-    preciosBase100: { ...(catalogo?.config?.preciosBase100 || {}) }
-  };
+  const selladosNube = useMemo(() => sanitizarSellados(catalogo?.sellados), [catalogo?.sellados]);
+  const cfgNube = useMemo(() => sanitizarCfg(catalogo?.config), [catalogo?.config]);
+
+  // Estado local instantáneo para escribir precios y márgenes sin lag de red
+  const [cfgLocal, setCfgLocal] = useState(cfgNube);
+  const [selladosLocal, setSelladosLocal] = useState(selladosNube);
+  const [guardadoOk, setGuardadoOk] = useState(false);
+  const firmaCfgNubeRef = useRef(JSON.stringify(cfgNube));
+  const firmaSelNubeRef = useRef(JSON.stringify(selladosNube));
+
+  useEffect(() => {
+    const f = JSON.stringify(cfgNube);
+    if (f !== firmaCfgNubeRef.current) {
+      firmaCfgNubeRef.current = f;
+      setCfgLocal(cfgNube);
+    }
+  }, [cfgNube]);
+
+  useEffect(() => {
+    const f = JSON.stringify(selladosNube);
+    if (f !== firmaSelNubeRef.current) {
+      firmaSelNubeRef.current = f;
+      setSelladosLocal(selladosNube);
+    }
+  }, [selladosNube]);
+
+  const cfg = cfgLocal;
+  const sellados = selladosLocal;
+
+  const hayCambiosSinGuardar = useMemo(() => {
+    return (
+      JSON.stringify(sanitizarCfg(cfgLocal)) !== JSON.stringify(cfgNube) ||
+      JSON.stringify(sanitizarSellados(selladosLocal)) !== JSON.stringify(selladosNube)
+    );
+  }, [cfgLocal, cfgNube, selladosLocal, selladosNube]);
 
   // Paneles desplegables
   const [panelAbierto, setPanelAbierto] = useState(itemsUsados.length === 0 ? 'cargar' : '');
@@ -76,8 +135,8 @@ export default function ArmadorListas({
   const [editandoItem, setEditandoItem] = useState(null);
 
   // Filtros combinables
-  const [estrategia, setEstrategia] = useState('inteligente'); // 'inteligente' | 'propio' | 'todos'
-  const [filtroCond, setFiltroCond] = useState('todos'); // 'todos' | 'usados' | 'sellados'
+  const [estrategia, setEstrategia] = useState('inteligente');
+  const [filtroCond, setFiltroCond] = useState('todos');
   const [filtroProv, setFiltroProv] = useState('todos');
   const [filtroLinea, setFiltroLinea] = useState('todas');
   const [filtroVariante, setFiltroVariante] = useState('todas');
@@ -88,30 +147,44 @@ export default function ArmadorListas({
 
   // Modo Oferta + Opciones de texto al cliente
   const [modoOferta, setModoOferta] = useState(false);
-  const [ofertaTipo, setOfertaTipo] = useState('usd'); // 'usd' | 'porc'
+  const [ofertaTipo, setOfertaTipo] = useState('usd');
   const [ofertaValor, setOfertaValor] = useState('30');
   const [incluirPesos, setIncluirPesos] = useState(false);
   const [copiadoEstado, setCopiadoEstado] = useState('');
 
   const persistir = (patch, accionLog, detalleLog) => {
+    const cfgFinal = sanitizarCfg(patch.config !== undefined ? patch.config : cfgLocal);
+    const selFinal = sanitizarSellados(patch.sellados !== undefined ? patch.sellados : selladosLocal);
     const nuevoCat = {
       itemsUsados: patch.itemsUsados !== undefined ? patch.itemsUsados : itemsUsados,
-      sellados: patch.sellados !== undefined ? patch.sellados : sellados,
-      config: patch.config !== undefined ? patch.config : cfg,
+      sellados: selFinal,
+      config: cfgFinal,
       ultimaActualizacion: new Date().toLocaleString('es-AR')
     };
+    firmaCfgNubeRef.current = JSON.stringify(cfgFinal);
+    firmaSelNubeRef.current = JSON.stringify(selFinal);
+    setCfgLocal(cfgFinal);
+    setSelladosLocal(selFinal);
     onGuardarCatalogo(nuevoCat, accionLog, detalleLog);
   };
 
-  const actualizarCfg = (campo, valor) => {
-    persistir({ config: { ...cfg, [campo]: valor } }, 'Actualizó Config Catálogo', `Ajustó ${campo} en Armador de Listas.`);
+  const guardarCambiosPendientes = () => {
+    persistir({}, 'Actualizó Precios Catálogo', 'Guardó ajustes de márgenes, precios base 100% y sellados en la nube.');
+    setGuardadoOk(true);
+    setTimeout(() => setGuardadoOk(false), 2200);
   };
 
-  const actualizarBase100 = (claveMC, valorStr) => {
-    const nuevoMap = { ...(cfg.preciosBase100 || {}) };
-    if (valorStr === '' || valorStr === null) delete nuevoMap[claveMC];
-    else nuevoMap[claveMC] = parseFloat(valorStr) || 0;
-    persistir({ config: { ...cfg, preciosBase100: nuevoMap } }, 'Actualizó Precio Base 100%', `Ajustó precio base 100% de ${claveMC.replace('|', ' ')}.`);
+  const actualizarCfgLocal = (campo, valor) => {
+    setCfgLocal(prev => ({ ...prev, [campo]: valor }));
+  };
+
+  const actualizarBase100Local = (claveMC, valorStr) => {
+    setCfgLocal(prev => {
+      const nuevoMap = { ...(prev.preciosBase100 || {}) };
+      if (valorStr === '' || valorStr === null) delete nuevoMap[claveMC];
+      else nuevoMap[claveMC] = valorStr;
+      return { ...prev, preciosBase100: nuevoMap };
+    });
   };
 
   // Procesar 1 o todas las listas pegadas
@@ -134,7 +207,6 @@ export default function ArmadorListas({
 
     aProcesar.forEach(p => {
       const nuevos = p.fn(textosPegado[p.key] || '');
-      // Reemplaza los importados anteriores de ESE proveedor, manteniendo equipos cargados a mano si querés
       baseItems = baseItems.filter(it => it.proveedor !== p.nombre || it.manual);
       baseItems = [...baseItems, ...nuevos];
       resumen.push(`${p.nombre}: ${nuevos.length}`);
@@ -265,11 +337,9 @@ export default function ArmadorListas({
   const { usadosConsolidados, modelosDetectadosBase100, conteosProv } = useMemo(() => {
     const evaluados = itemsUsados.map(calcularPrecioItem);
 
-    // Conteos reales por proveedor
     const cProv = { iConnecture: 0, Nico: 0, 'Román': 0, Genaro: 0 };
     evaluados.forEach(it => { if (cProv[it.proveedor] !== undefined) cProv[it.proveedor] += 1; });
 
-    // Lista única de Modelo + Capacidad para la tabla de Precios Base 100%
     const mapaMC = {};
     evaluados.forEach(it => {
       if (!mapaMC[it.claveMC]) {
@@ -294,7 +364,6 @@ export default function ArmadorListas({
       return parseInt(a.almacenamiento, 10) - parseInt(b.almacenamiento, 10);
     });
 
-    // Agrupar iConnecture por modelo+capacidad para evaluar prioridad
     const propiosPorMC = {};
     evaluados.filter(i => i.proveedor === 'iConnecture').forEach(it => {
       if (!propiosPorMC[it.claveMC]) propiosPorMC[it.claveMC] = [];
@@ -311,13 +380,10 @@ export default function ArmadorListas({
     } else if (estrategia === 'todos') {
       resultado = evaluados.map(i => ({ ...i, motivoIngreso: i.proveedor === 'iConnecture' ? 'propio' : 'externo' }));
     } else {
-      // MODO INTELIGENTE:
-      // 1) Todo iConnecture entra siempre primero
       const propios = evaluados
         .filter(i => i.proveedor === 'iConnecture')
         .map(i => ({ ...i, motivoIngreso: 'propio' }));
 
-      // 2) Externos: entran si iConnecture NO tiene ese modelo+cap, O si mejoran el precio mínimo propio por >= difMin
       const externosCandidatos = [];
       evaluados.filter(i => i.proveedor !== 'iConnecture').forEach(ext => {
         const propiosMismo = propiosPorMC[ext.claveMC];
@@ -335,7 +401,6 @@ export default function ArmadorListas({
         }
       });
 
-      // Deduplicar externos idénticos (mismo modelo+cap+color+batería mostrada) dejando el más barato
       const mapaExtUnico = {};
       externosCandidatos.forEach(ext => {
         const firma = `${ext.claveMC}|${ext.color.toLowerCase()}|${ext.batMostrada}`;
@@ -347,7 +412,6 @@ export default function ArmadorListas({
       resultado = [...propios, ...Object.values(mapaExtUnico)];
     }
 
-    // Ordenar: línea descendente (18 → 11), variante (Pro Max → Base), propio primero, precio asc
     resultado.sort((a, b) => {
       if (b.meta.genNum !== a.meta.genNum) return b.meta.genNum - a.meta.genNum;
       if (b.meta.pesoVar !== a.meta.pesoVar) return b.meta.pesoVar - a.meta.pesoVar;
@@ -417,7 +481,6 @@ export default function ArmadorListas({
     [catalogoVisible, excluidosIds]
   );
 
-  // Calcular precio oferta si está prendido el Modo Oferta
   const calcularPrecioOferta = (precioUSD) => {
     if (!modoOferta) return precioUSD;
     const val = parseFloat(ofertaValor) || 0;
@@ -426,7 +489,6 @@ export default function ArmadorListas({
     return Math.max(0, Math.round(precioUSD - val));
   };
 
-  // Armar texto limpio para el cliente (NUNCA muestra proveedor, costo ni batería real ≤87%)
   const { textoClienteCompleto, partesIG } = useMemo(() => {
     if (itemsParaCliente.length === 0) return { textoClienteCompleto: '', partesIG: [] };
 
@@ -489,9 +551,7 @@ export default function ArmadorListas({
     }
     pies.push('📲 Consultanos por disponibilidad y formas de pago.');
 
-    const encabezado = modoOferta
-      ? `🔥 OFERTAS ESPECIALES DISPONIBLES 🔥`
-      : '';
+    const encabezado = modoOferta ? `🔥 OFERTAS ESPECIALES DISPONIBLES 🔥` : '';
     const pieStr = pies.join('\n');
 
     const textoFull = `${encabezado ? `*${encabezado}*\n\n` : ''}${bloques.join('\n\n')}\n\n${pieStr}`;
@@ -502,7 +562,6 @@ export default function ArmadorListas({
     return { textoClienteCompleto: textoFull, partesIG: partes };
   }, [itemsParaCliente, modoOferta, ofertaTipo, ofertaValor, incluirPesos, coti, dividirEnPartesIG]);
 
-  // Acciones por equipo
   const eliminarEquipo = (item) => {
     if (!window.confirm(`¿Eliminar ${item.modelo} ${item.almacenamiento} (${item.color}) del catálogo?`)) return;
     if (item.esSellado && item.proveedor === 'Sellados') {
@@ -548,7 +607,6 @@ export default function ArmadorListas({
     setEditandoItem(null);
   };
 
-  // Puentes a Cuotas Posnet y Plan Canje
   const enviarACuotas = () => {
     if (itemsParaCliente.length === 0) return alert('No hay equipos visibles para mandar a Cuotas.');
     const lista = itemsParaCliente.map(it => {
@@ -582,6 +640,24 @@ export default function ArmadorListas({
 
   const lineasDisponibles = ['18', '17', '16', '15', '14', '13', '12', '11'];
 
+  const BotonGuardarNube = ({ texto = 'Guardar cambios' }) => (
+    <button
+      type="button"
+      onClick={guardarCambiosPendientes}
+      disabled={!hayCambiosSinGuardar && !guardadoOk}
+      className={`px-3 py-1.5 rounded-xl text-xs font-black border transition flex items-center gap-1.5 ${
+        guardadoOk
+          ? 'bg-emerald-600 text-white border-emerald-400'
+          : hayCambiosSinGuardar
+            ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-md animate-pulse'
+            : 'bg-slate-950 text-slate-500 border-slate-800 cursor-default'
+      }`}
+    >
+      <i className={`fa-solid ${guardadoOk ? 'fa-check' : 'fa-cloud-arrow-up'}`}></i>
+      {guardadoOk ? '¡Guardado!' : (hayCambiosSinGuardar ? texto : 'En Nube')}
+    </button>
+  );
+
   return (
     <div className="space-y-4 fade-in">
       {/* BARRA DE ACCIONES SUPERIORES */}
@@ -597,7 +673,8 @@ export default function ArmadorListas({
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 w-full sm:w-auto">
+          <div className="flex flex-wrap gap-1.5 w-full sm:w-auto items-center">
+            {(hayCambiosSinGuardar || guardadoOk) && <BotonGuardarNube />}
             {[
               { id: 'cargar', lbl: '📥 Pegar Listas', act: 'bg-purple-600 text-white border-purple-400' },
               { id: 'sellados', lbl: '📦 Sellados', act: 'bg-indigo-600 text-white border-indigo-400' },
@@ -617,27 +694,27 @@ export default function ArmadorListas({
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-900 p-2.5 rounded-xl border border-slate-800 text-xs">
               <div>
                 <label className="text-[9px] font-bold text-purple-300 uppercase block mb-1">Margen iConnecture</label>
-                <input type="number" value={cfg.margenIconnecture} onChange={e => actualizarCfg('margenIconnecture', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-purple-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.margenIconnecture} onChange={e => actualizarCfgLocal('margenIconnecture', e.target.value)} className="w-full bg-slate-950 border border-purple-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-cyan-300 uppercase block mb-1">Margen Nico ($)</label>
-                <input type="number" value={cfg.margenNico} onChange={e => actualizarCfg('margenNico', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-cyan-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.margenNico} onChange={e => actualizarCfgLocal('margenNico', e.target.value)} className="w-full bg-slate-950 border border-cyan-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-amber-300 uppercase block mb-1">Margen Román ($)</label>
-                <input type="number" value={cfg.margenRoman} onChange={e => actualizarCfg('margenRoman', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-amber-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.margenRoman} onChange={e => actualizarCfgLocal('margenRoman', e.target.value)} className="w-full bg-slate-950 border border-amber-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-emerald-300 uppercase block mb-1">Margen Genaro ($)</label>
-                <input type="number" value={cfg.margenGenaro} onChange={e => actualizarCfg('margenGenaro', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-emerald-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.margenGenaro} onChange={e => actualizarCfgLocal('margenGenaro', e.target.value)} className="w-full bg-slate-950 border border-emerald-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-rose-300 uppercase block mb-1">Dif. Mejor Precio ($)</label>
-                <input type="number" value={cfg.difMinimaMejorPrecio} onChange={e => actualizarCfg('difMinimaMejorPrecio', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-rose-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" title="Cuántos USD más barato tiene que ser un externo para competir con iConnecture" />
+                <input type="number" value={cfg.difMinimaMejorPrecio} onChange={e => actualizarCfgLocal('difMinimaMejorPrecio', e.target.value)} className="w-full bg-slate-950 border border-rose-500/40 rounded-lg px-2 py-1 text-white font-mono text-center" title="Cuántos USD más barato tiene que ser un externo para competir con iConnecture" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-slate-400 uppercase block mb-1">Extra Bat. ≤87% ($)</label>
-                <input type="number" value={cfg.extraBat87} onChange={e => actualizarCfg('extraBat87', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" title="Costo opcional a sumar en USD si un equipo viene con 87% o menos (cuando usa costo+margen)" />
+                <input type="number" value={cfg.extraBat87} onChange={e => actualizarCfgLocal('extraBat87', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" title="Costo opcional a sumar en USD si un equipo viene con 87% o menos (cuando usa costo+margen)" />
               </div>
             </div>
 
@@ -673,7 +750,8 @@ export default function ArmadorListas({
               ))}
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
+              {hayCambiosSinGuardar && <BotonGuardarNube texto="Guardar solo márgenes" />}
               <button type="button" onClick={() => procesarListasPegadas(null)} className="w-full sm:w-auto bg-purple-600 hover:bg-purple-500 text-white font-black px-5 py-2.5 rounded-xl text-xs transition shadow-md">
                 <i className="fa-solid fa-wand-magic-sparkles mr-1.5"></i>Procesar Listas Pegadas y Guardar en la Nube
               </button>
@@ -687,8 +765,9 @@ export default function ArmadorListas({
             <div className="flex justify-between items-center gap-2 flex-wrap border-b border-slate-800 pb-2">
               <div>
                 <h4 className="text-xs font-black text-indigo-300 uppercase"><i className="fa-solid fa-box-open mr-1.5"></i>Lista de Equipos Sellados (Precargada en la Nube)</h4>
-                <p className="text-[11px] text-slate-400">Tocá cualquier precio para ajustarlo al instante o desactivá modelos sin stock.</p>
+                <p className="text-[11px] text-slate-400">Editá todos los precios que quieras de corrido y al final tocá "Guardar Sellados".</p>
               </div>
+              <BotonGuardarNube texto="Guardar Sellados" />
             </div>
 
             <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
@@ -698,7 +777,7 @@ export default function ArmadorListas({
                     <input
                       type="checkbox"
                       checked={s.activo !== false}
-                      onChange={e => persistir({ sellados: sellados.map(x => x.id === s.id ? { ...x, activo: e.target.checked } : x) }, 'Actualizó Sellado', `${s.modelo} ${e.target.checked ? 'activado' : 'pausado'}.`)}
+                      onChange={e => setSelladosLocal(prev => prev.map(x => x.id === s.id ? { ...x, activo: e.target.checked } : x))}
                       className="accent-indigo-500 shrink-0"
                     />
                     <span className="font-black text-white truncate">{s.modelo}</span>
@@ -710,7 +789,7 @@ export default function ArmadorListas({
                     <input
                       type="number"
                       value={s.precioUSD}
-                      onChange={e => persistir({ sellados: sellados.map(x => x.id === s.id ? { ...x, precioUSD: parseFloat(e.target.value) || 0 } : x) }, 'Editó Precio Sellado', `${s.modelo} a U$D ${e.target.value}.`)}
+                      onChange={e => setSelladosLocal(prev => prev.map(x => x.id === s.id ? { ...x, precioUSD: e.target.value } : x))}
                       className="w-20 bg-slate-950 border border-indigo-500/40 rounded-lg px-2 py-1 text-emerald-400 font-mono font-black text-xs text-center"
                     />
                     <button type="button" onClick={() => persistir({ sellados: sellados.filter(x => x.id !== s.id) }, 'Eliminó Sellado', `Eliminó ${s.modelo} de sellados.`)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-7 h-7 rounded-lg text-[10px]"><i className="fa-solid fa-trash"></i></button>
@@ -756,26 +835,29 @@ export default function ArmadorListas({
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2">
               <div>
                 <h4 className="text-xs font-black text-emerald-400 uppercase"><i className="fa-solid fa-battery-full mr-1.5"></i>Precios Base al 100% y Resta Automática por Batería</h4>
-                <p className="text-[11px] text-slate-400">Definí el precio final al 100% de cada modelo; el sistema resta según la batería real. (≤ 87% se muestra y cobra como 100%).</p>
+                <p className="text-[11px] text-slate-400">Cargá todos los precios que necesites de corrido y al final tocá "Guardar Precios". (≤ 87% se muestra como 100%).</p>
               </div>
-              <label className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer shrink-0">
-                <input type="checkbox" checked={!!cfg.externosUsanBase100} onChange={e => actualizarCfg('externosUsanBase100', e.target.checked)} className="accent-emerald-500" />
-                <span>Aplicar también a Nico / Román / Genaro</span>
-              </label>
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer shrink-0">
+                  <input type="checkbox" checked={!!cfg.externosUsanBase100} onChange={e => actualizarCfgLocal('externosUsanBase100', e.target.checked)} className="accent-emerald-500" />
+                  <span>Aplicar a externos</span>
+                </label>
+                <BotonGuardarNube texto="Guardar Precios" />
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2 bg-slate-900 p-2.5 rounded-xl border border-slate-800 text-xs">
               <div>
                 <label className="text-[9px] font-bold text-emerald-400 uppercase block mb-1">Restar 95% - 99% (-USD)</label>
-                <input type="number" value={cfg.descBat95_99} onChange={e => actualizarCfg('descBat95_99', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.descBat95_99} onChange={e => actualizarCfgLocal('descBat95_99', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-amber-400 uppercase block mb-1">Restar 90% - 94% (-USD)</label>
-                <input type="number" value={cfg.descBat90_94} onChange={e => actualizarCfg('descBat90_94', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.descBat90_94} onChange={e => actualizarCfgLocal('descBat90_94', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
               <div>
                 <label className="text-[9px] font-bold text-rose-400 uppercase block mb-1">Restar 88% - 89% (-USD)</label>
-                <input type="number" value={cfg.descBat88_89} onChange={e => actualizarCfg('descBat88_89', parseFloat(e.target.value) || 0)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
+                <input type="number" value={cfg.descBat88_89} onChange={e => actualizarCfgLocal('descBat88_89', e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center" />
               </div>
             </div>
 
@@ -799,7 +881,7 @@ export default function ArmadorListas({
                           type="number"
                           placeholder="Auto"
                           value={valActual}
-                          onChange={e => actualizarBase100(m.claveMC, e.target.value)}
+                          onChange={e => actualizarBase100Local(m.claveMC, e.target.value)}
                           className="w-20 bg-slate-950 border border-emerald-500/40 rounded-lg px-2 py-1 text-emerald-400 font-mono font-black text-xs text-center focus:outline-none"
                         />
                       </div>
@@ -855,7 +937,6 @@ export default function ArmadorListas({
 
         {/* FILTROS INTELIGENTES Y COMBINABLES */}
         <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5">
-          {/* Estrategia + Condición */}
           <div className="flex flex-wrap justify-between items-center gap-2">
             <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex gap-1 flex-wrap w-full sm:w-auto">
               {[
@@ -882,7 +963,6 @@ export default function ArmadorListas({
             </div>
           </div>
 
-          {/* Buscador + Selectores de Proveedor, Variante, Capacidad, Batería */}
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 text-xs">
             <div className="col-span-2 sm:col-span-4 relative">
               <i className="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-slate-500 text-[11px]"></i>
@@ -918,7 +998,6 @@ export default function ArmadorListas({
             </select>
           </div>
 
-          {/* Chips rápidos de Línea */}
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] font-bold text-slate-500 uppercase mr-1">Línea:</span>
             <button type="button" onClick={() => setFiltroLinea('todas')} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === 'todas' ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}>Todas</button>
@@ -1065,7 +1144,6 @@ export default function ArmadorListas({
           </div>
         </div>
 
-        {/* BARRA DE CONFIGURACIÓN MODO OFERTA */}
         {modoOferta && (
           <div className="bg-amber-950/30 border border-amber-500/50 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs fade-in">
             <span className="font-black text-amber-300"><i className="fa-solid fa-fire mr-1.5"></i>Descuento de Oferta aplicado a los {itemsParaCliente.length} equipos visibles:</span>
@@ -1079,7 +1157,6 @@ export default function ArmadorListas({
           </div>
         )}
 
-        {/* PARTES INSTAGRAM SI SUPERA 1000 CARACTERES */}
         {partesIG.length > 1 && (
           <div className="bg-purple-950/30 border border-purple-500/40 rounded-xl p-3 space-y-2 fade-in">
             <span className="text-[10px] font-black text-purple-300 uppercase tracking-wider block">
