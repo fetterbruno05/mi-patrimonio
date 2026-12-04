@@ -3,6 +3,7 @@ import { supaClient } from './lib/supabase.js';
 import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as generarPDFGarantia, descargarPDFLiquidacion as generarPDFLiquidacion, descargarPDFCierreMensual as generarPDFCierreMensual } from './utils/pdf.js';
 import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, exportarResumenContableCSV } from './utils/csv.js';
 import ConsultasCRM from './components/ConsultasCRM.jsx';
+import ArmadorListas from './components/ArmadorListas.jsx';
 
     class ErrorBoundary extends Component {
       constructor(props) { super(props); this.state = { hasError: false, errorInfo: null }; }
@@ -31,6 +32,7 @@ import ConsultasCRM from './components/ConsultasCRM.jsx';
         configComercial: null,
         registroIngresos: [],
         consultas: [],
+        catalogoEquipos: null,
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
         historiaConceptos: [], historiaStock: [], historiaGremios: ['iConnecture'], 
         historiaMetodosPago: ['Efectivo', 'Transferencia'], historiaProveedores: ['Proveedor Principal'],
@@ -245,7 +247,8 @@ import ConsultasCRM from './components/ConsultasCRM.jsx';
         historialPatrimonio: Array.isArray(payload.historialPatrimonio) ? payload.historialPatrimonio.filter(Boolean) : [],
         configComercial: payload.configComercial && typeof payload.configComercial === 'object' ? payload.configComercial : null,
         registroIngresos: Array.isArray(payload.registroIngresos) ? payload.registroIngresos.filter(Boolean) : [],
-        consultas: Array.isArray(payload.consultas) ? payload.consultas.filter(Boolean) : [],  
+        consultas: Array.isArray(payload.consultas) ? payload.consultas.filter(Boolean) : [], 
+        catalogoEquipos: payload.catalogoEquipos && typeof payload.catalogoEquipos === 'object' ? payload.catalogoEquipos : null,
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
         stock: Array.isArray(payload.stock) ? payload.stock.filter(Boolean).map(s => {
             if (s.moneda === 'ARS') {
@@ -595,6 +598,7 @@ import ConsultasCRM from './components/ConsultasCRM.jsx';
               configComercial: d.configComercial && typeof d.configComercial === 'object' ? d.configComercial : null,
               registroIngresos: Array.isArray(d.registroIngresos) ? d.registroIngresos.filter(Boolean) : [],
               consultas: Array.isArray(d.consultas) ? d.consultas.filter(Boolean) : [],
+              catalogoEquipos: d.catalogoEquipos && typeof d.catalogoEquipos === 'object' ? d.catalogoEquipos : null,
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
               stock: Array.isArray(d.stock) ? d.stock.filter(Boolean) : [],
               ventas: Array.isArray(d.ventas) ? d.ventas.filter(Boolean) : [],
@@ -8235,11 +8239,14 @@ import ConsultasCRM from './components/ConsultasCRM.jsx';
               {/* VISTA UNIFICADA: COTIZADOR COMERCIAL (CUOTAS POSNET + PLAN CANJE + BATERÍAS 50/50) */}
               {vista === 'cuotas' && (
                 <div className="max-w-5xl mx-auto space-y-5 fade-in">
-                  <div className="bg-slate-900 border border-slate-800 p-1.5 rounded-2xl grid grid-cols-3 gap-1.5 shadow-lg">
+                  <div className="bg-slate-900 border border-slate-800 p-1.5 rounded-2xl grid grid-cols-2 sm:grid-cols-4 gap-1.5 shadow-lg">
+                    <button type="button" onClick={() => setTabCotizador('armador')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabCotizador === 'armador' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
+                      <i className="fa-solid fa-layer-group"></i> <span>Listas y Catálogo</span>
+                    </button>
                     <button type="button" onClick={() => setTabCotizador('cuotas')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabCotizador === 'cuotas' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
                       <i className="fa-solid fa-credit-card"></i> <span>Cuotas Posnet</span>
                     </button>
-                    <button type="button" onClick={() => setTabCotizador('canje')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabCotizador === 'canje' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
+                    <button type="button" onClick={() => setTabCotizador('canje')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabCotizador === 'canje' ? 'bg-purple-700 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
                       <i className="fa-solid fa-arrows-rotate"></i> <span>Plan Canje</span>
                     </button>
                     <button type="button" onClick={() => setTabCotizador('baterias')} className={`py-2.5 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 ${tabCotizador === 'baterias' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:text-white hover:bg-slate-800/60'}`}>
@@ -8247,7 +8254,40 @@ import ConsultasCRM from './components/ConsultasCRM.jsx';
                     </button>
                   </div>
 
-                  {/* PESTAÑA 1: CUOTAS POSNET (NORMAL, INVERSA, MULTI-EQUIPO Y DIVISIÓN EXACTA IG 1000 CAR.) */}
+                  {/* PESTAÑA 0: CONSOLIDADOR MULTI-PROVEEDOR Y CATÁLOGO */}
+                  {tabCotizador === 'armador' && (
+                    <ArmadorListas
+                      catalogo={db.catalogoEquipos}
+                      cotizacionDolar={db.cotizacionDolar}
+                      dividirEnPartesIG={dividirEnPartesIG}
+                      onGuardarCatalogo={(nuevoCatalogo, accionLog, detalleLog) => {
+                        const log = generarLog(accionLog, detalleLog);
+                        guardarEnNube({ ...db, catalogoEquipos: nuevoCatalogo, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+                      }}
+                      onMandarACuotas={(itemsLista) => {
+                        setCalcCuotas(prev => ({ ...prev, items: itemsLista, modoMulti: 'separado', incluirContado: true, mostrarMasivo: false, modoInverso: false }));
+                        setTabCotizador('cuotas');
+                      }}
+                      onMandarAPlanCanje={(textoLista) => {
+                        setPlanCanje(prev => ({ ...prev, textoLista }));
+                        setTabCotizador('canje');
+                      }}
+                      onMandarAVentas={(datosEq) => {
+                        setNuevaVenta(prev => ({
+                          ...prev,
+                          modelo: datosEq.modelo || '',
+                          almacenamiento: datosEq.almacenamiento || '128GB',
+                          color: datosEq.color || '',
+                          bateria: datosEq.bateria || '100%',
+                          precioVenta: datosEq.precioVenta || '',
+                          precioVentaMoneda: 'USD'
+                        }));
+                        setVista('ventas');
+                      }}
+                    />
+                  )}
+                    
+                    {/* PESTAÑA 1: CUOTAS POSNET (NORMAL, INVERSA, MULTI-EQUIPO Y DIVISIÓN EXACTA IG 1000 CAR.) */}
                   {tabCotizador === 'cuotas' && (() => {
                 const montoNum = parseFloat(calcCuotas.monto) || 0;
                 const extraNum = parseFloat(calcCuotas.extraDolar) || 0;
