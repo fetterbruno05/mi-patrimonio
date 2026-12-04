@@ -2689,6 +2689,8 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
           }
           guardarEnNube({ ...db, ...dbUpd, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
           setNuevaReparacionFinalizada({ idEquipoTaller: '', montoCobrado: '', monedaCobro: 'ARS', repuestoId: '', repuestosStock: [], diasGarantia: '90', mostrarExterno: false, extNombre: '', extCosto: '', extMoneda: 'ARS', extProveedor: '', abiertoPreviamente: '', detalleAbiertoPreviamente: '', checklistEntrega: [] });
+      };
+
       const cobrarReparacionClienteParcial = (e, item) => {
           e.preventDefault();
           if (!panelCobroReparacion.metodoPago || !panelCobroReparacion.montoCobro) return alert('Completá método y monto.');
