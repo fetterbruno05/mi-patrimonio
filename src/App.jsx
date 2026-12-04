@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, Component, useRef } from 'react';
 import { supaClient } from './lib/supabase.js';
 import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as generarPDFGarantia, descargarPDFLiquidacion as generarPDFLiquidacion, descargarPDFCierreMensual as generarPDFCierreMensual } from './utils/pdf.js';
 import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, exportarResumenContableCSV } from './utils/csv.js';
+import ConsultasCRM from './components/ConsultasCRM.jsx';
 
     class ErrorBoundary extends Component {
       constructor(props) { super(props); this.state = { hasError: false, errorInfo: null }; }
@@ -29,6 +30,7 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
         historialPatrimonio: [],
         configComercial: null,
         registroIngresos: [],
+        consultas: [],
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
         historiaConceptos: [], historiaStock: [], historiaGremios: ['iConnecture'], 
         historiaMetodosPago: ['Efectivo', 'Transferencia'], historiaProveedores: ['Proveedor Principal'],
@@ -50,6 +52,7 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
       stock: 'Stock Repuestos',
       estadisticas: 'Estadísticas',
       cuotas: 'Cotizador Comercial',
+      consultas: 'Consultas (CRM)',  
       actividad: 'Auditoría (Logs)'
     };
 
@@ -115,6 +118,7 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
       const [buscadorGlobalAbierto, setBuscadorGlobalAbierto] = useState(false);
       const [busquedaGlobal, setBusquedaGlobal] = useState('');
       const [clienteFicha, setClienteFicha] = useState(null);
+      const [borradorConsulta, setBorradorConsulta] = useState(null);  
       const [calcCuotas, setCalcCuotas] = useState({
         concepto: '',
         monto: '',
@@ -241,6 +245,7 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
         historialPatrimonio: Array.isArray(payload.historialPatrimonio) ? payload.historialPatrimonio.filter(Boolean) : [],
         configComercial: payload.configComercial && typeof payload.configComercial === 'object' ? payload.configComercial : null,
         registroIngresos: Array.isArray(payload.registroIngresos) ? payload.registroIngresos.filter(Boolean) : [],
+        consultas: Array.isArray(payload.consultas) ? payload.consultas.filter(Boolean) : [],  
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
         stock: Array.isArray(payload.stock) ? payload.stock.filter(Boolean).map(s => {
             if (s.moneda === 'ARS') {
@@ -589,6 +594,7 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
               historialPatrimonio: Array.isArray(d.historialPatrimonio) ? d.historialPatrimonio.filter(Boolean) : [],
               configComercial: d.configComercial && typeof d.configComercial === 'object' ? d.configComercial : null,
               registroIngresos: Array.isArray(d.registroIngresos) ? d.registroIngresos.filter(Boolean) : [],
+              consultas: Array.isArray(d.consultas) ? d.consultas.filter(Boolean) : [],
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
               stock: Array.isArray(d.stock) ? d.stock.filter(Boolean) : [],
               ventas: Array.isArray(d.ventas) ? d.ventas.filter(Boolean) : [],
@@ -4026,8 +4032,32 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
               });
           }
 
+          // 7. Consultas CRM vencidas o listas para seguimiento
+          const hoyCrm = new Date();
+          const hoyCrmMid = new Date(hoyCrm.getFullYear(), hoyCrm.getMonth(), hoyCrm.getDate());
+          const consultasPend = (db.consultas || []).filter(c => {
+              if ((c.estado || 'activa') !== 'activa') return false;
+              if (c.fechaRecordatorio) {
+                  const [y, m, d] = String(c.fechaRecordatorio).split('-').map(Number);
+                  if (y && m && d) return new Date(y, m - 1, d) <= hoyCrmMid;
+              }
+              return calcularDiasPasados(c.ultimoContactoTs || c.fechaTimestamp || c.id) >= 2;
+          });
+          if (consultasPend.length > 0) {
+              const hayCalientes = consultasPend.some(c => c.interes === 'alto');
+              lista.push({
+                  id: 'crm_consultas_pend',
+                  nivel: hayCalientes ? 'critico' : 'alerta',
+                  icono: 'fa-fire',
+                  titulo: `${consultasPend.length} ${consultasPend.length === 1 ? 'consulta caliente para hacer seguimiento' : 'consultas calientes para hacer seguimiento'}`,
+                  detalle: consultasPend.slice(0, 3).map(c => `${c.cliente} (${c.equipoBuscado})`).join(' • ') + (consultasPend.length > 3 ? ` y ${consultasPend.length - 3} más` : ''),
+                  accionLabel: 'Escribir ahora',
+                  onClick: () => setVista('consultas')
+              });
+          }
+
           return lista;
-      }, [db.gastosFijos, db.taller, db.reparacionesFin, db.rmaProveedores, db.deudasCobrar, stockAgrupado, db.cotizacionDolar, monedaVisual, modoPrivado]);
+      }, [db.gastosFijos, db.taller, db.reparacionesFin, db.rmaProveedores, db.deudasCobrar, db.consultas, stockAgrupado, db.cotizacionDolar, monedaVisual, modoPrivado]);
       const resultadosBusquedaGlobal = useMemo(() => {
           const q = (busquedaGlobal || '').toLowerCase().trim();
           if (q.length < 2) return { total: 0, clientes: [], taller: [], historial: [], ventas: [], stock: [], cobrar: [] };
@@ -4334,6 +4364,14 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
                 <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest px-3 pb-0.5">Ventas y Cotización</p>
                 <button onClick={() => {setVista('ventas'); setMenuAbierto(false);}} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'ventas' ? 'bg-emerald-500 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}><i className="fa-solid fa-cash-register w-4 text-center"></i> Ventas de Equipos</button>
                 <button onClick={() => {setVista('cuotas'); setMenuAbierto(false);}} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'cuotas' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}><i className="fa-solid fa-calculator w-4 text-center"></i> Cotizador Comercial</button>
+                <button onClick={() => {setVista('consultas'); setMenuAbierto(false);}} className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'consultas' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>
+                  <span className="flex items-center gap-2.5"><i className="fa-solid fa-users-viewfinder w-4 text-center"></i> Consultas (CRM)</span>
+                  {(db.consultas || []).filter(c => (c.estado || 'activa') === 'activa').length > 0 && (
+                    <span className="bg-purple-500/25 border border-purple-400/50 text-purple-200 font-black px-1.5 py-0.2 rounded-full text-[10px]">
+                      {(db.consultas || []).filter(c => (c.estado || 'activa') === 'activa').length}
+                    </span>
+                  )}
+                </button> 
               </div>
 
               {/* BLOQUE 3: TALLER Y STOCK */}
@@ -8745,10 +8783,26 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
                           </label>
                         </div>
 
-                        <button type="button" onClick={copiarCuotasCliente} disabled={!textoFinalWA} className="w-full sm:w-auto disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md">
-                          <i className={`fa-solid ${calcCuotas.copiado ? 'fa-check' : 'fa-copy'}`}></i>
-                          {calcCuotas.copiado ? '¡Todo Copiado!' : 'Copiar Todo (WhatsApp)'}
-                        </button>
+                        <div className="flex gap-1.5 w-full sm:w-auto">
+                          <button type="button" disabled={!textoFinalWA} onClick={() => {
+                            const eqTxt = enModoMulti
+                              ? itemsCalculados.slice(0, 2).map(i => i.concepto).join(' / ') + (itemsCalculados.length > 2 ? ` (+${itemsCalculados.length - 2})` : '')
+                              : (calcCuotas.concepto.trim() || 'Equipo cotizado en cuotas');
+                            const refPlanes = (enModoMulti && calcCuotas.modoMulti === 'combo' ? calcCombo.planes : calcIndividual.planes)
+                              .filter(p => p.activo).slice(0, 2).map(p => `${p.cuotas}c $${p.valorCuota.toLocaleString('es-AR')}`).join(' / ');
+                            const cotTxt = enModoMulti
+                              ? (calcCuotas.modoMulti === 'combo' ? `Combo U$D ${redondear(totalComboUSD)} • ${refPlanes}` : `${itemsCalculados.length} opciones en cuotas`)
+                              : `${monedaActiva === 'USD' ? `U$D ${redondear(montoActivoNum)}` : `$${calcIndividual.baseContadoARS.toLocaleString('es-AR')}`} • ${refPlanes}`;
+                            setBorradorConsulta({ origenImport: 'Cuotas Posnet', equipoBuscado: eqTxt, tipoOperacion: 'Cuotas Posnet', equipoEntrega: '', cotizacionPasada: cotTxt });
+                            setVista('consultas');
+                          }} className="disabled:opacity-40 bg-purple-950 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 font-black px-3 py-2 rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-md" title="Guardar esta cotización en Seguimiento de Consultas (CRM)">
+                            <i className="fa-solid fa-bookmark"></i> Guardar CRM
+                          </button>
+                          <button type="button" onClick={copiarCuotasCliente} disabled={!textoFinalWA} className="flex-1 sm:flex-initial disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md">
+                            <i className={`fa-solid ${calcCuotas.copiado ? 'fa-check' : 'fa-copy'}`}></i>
+                            {calcCuotas.copiado ? '¡Todo Copiado!' : 'Copiar Todo (WhatsApp)'}
+                          </button>
+                        </div>
                       </div>
 
                       {/* DIVISIÓN AUTOMÁTICA EQUILIBRADA SI SUPERA LOS 1000 CARACTERES DE INSTAGRAM */}
@@ -8996,10 +9050,26 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
                           )}
                         </div>
 
-                        <button type="button" onClick={copiarCanjeTodo} disabled={!textoCompletoCanje} className="w-full sm:w-auto disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md">
-                          <i className={`fa-solid ${planCanje.copiadoTodo ? 'fa-check' : 'fa-copy'}`}></i>
-                          {planCanje.copiadoTodo ? '¡Lista Copiada!' : 'Copiar Todo (WhatsApp)'}
-                        </button>
+                        <div className="flex gap-1.5 w-full sm:w-auto">
+                          <button type="button" disabled={!textoCompletoCanje} onClick={() => {
+                            const eqTxt = equiposCanje.slice(0, 2).map(e => e.tituloLimpio).join(' / ') + (equiposCanje.length > 2 ? ` (+${equiposCanje.length - 2})` : '');
+                            const entTxt = planCanje.equipoEntrega.trim()
+                              ? `${planCanje.equipoEntrega.trim()}${valorTomaUSD > 0 ? ` (toma U$D ${redondear(valorTomaUSD)})` : ''}`
+                              : (valorTomaUSD > 0 ? `Usado (toma U$D ${redondear(valorTomaUSD)})` : '');
+                            const difs = equiposCanje.map(e => e.difUSD);
+                            const cotTxt = equiposCanje.length === 1
+                              ? `Dif. U$D ${equiposCanje[0].difUSD} ($${equiposCanje[0].difARS.toLocaleString('es-AR')} ARS)`
+                              : `Dif. entre U$D ${Math.min(...difs)} y U$D ${Math.max(...difs)}`;
+                            setBorradorConsulta({ origenImport: 'Plan Canje', equipoBuscado: eqTxt, tipoOperacion: planCanje.incluirCuotas ? 'Canje + Cuotas' : 'Plan Canje', equipoEntrega: entTxt, cotizacionPasada: cotTxt });
+                            setVista('consultas');
+                          }} className="disabled:opacity-40 bg-purple-950 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/50 font-black px-3 py-2 rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-md" title="Guardar este Plan Canje en Seguimiento de Consultas (CRM)">
+                            <i className="fa-solid fa-bookmark"></i> Guardar CRM
+                          </button>
+                          <button type="button" onClick={copiarCanjeTodo} disabled={!textoCompletoCanje} className="flex-1 sm:flex-initial disabled:opacity-40 bg-emerald-600 hover:bg-emerald-500 text-white font-black px-4 py-2 rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-md">
+                            <i className={`fa-solid ${planCanje.copiadoTodo ? 'fa-check' : 'fa-copy'}`}></i>
+                            {planCanje.copiadoTodo ? '¡Lista Copiada!' : 'Copiar Todo (WhatsApp)'}
+                          </button>
+                        </div>
                       </div>
 
                       {partesCanje.length > 1 && (
@@ -9454,7 +9524,24 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
                 </div>
               )}
   
-              {/* VISTA 9: AUDITORÍA */}
+              {/* VISTA CRM: SEGUIMIENTO DE CONSULTAS CALIENTES */}
+              {vista === 'consultas' && (
+                <ConsultasCRM
+                  consultas={db.consultas || []}
+                  borrador={borradorConsulta}
+                  onLimpiarBorrador={() => setBorradorConsulta(null)}
+                  onGuardarConsultas={(nuevaLista, accionLog, detalleLog) => {
+                    const log = generarLog(accionLog, detalleLog);
+                    guardarEnNube({ ...db, consultas: nuevaLista, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+                  }}
+                  onIrAVenta={(modelo) => {
+                    setNuevaVenta(prev => ({ ...prev, modelo: modelo || prev.modelo }));
+                    setVista('ventas');
+                  }}
+                />
+              )}
+                
+                {/* VISTA 9: AUDITORÍA */}
               {vista === 'actividad' && (
                 <div className="max-w-5xl mx-auto space-y-5 fade-in">
                   <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-4 sm:p-5 shadow-lg flex flex-col h-[280px]">
