@@ -30,6 +30,97 @@ export const capitalizar = (txt) => {
     .join(' ');
 };
 
+const MAPA_COLORES = {
+  black: 'Negro',
+  'black titanium': 'Negro',
+  'titanio negro': 'Negro',
+  'space black': 'Negro',
+  'jet black': 'Negro',
+  negro: 'Negro',
+  negor: 'Negro',
+  white: 'Blanco',
+  'white titanium': 'Blanco',
+  'titanio blanco': 'Blanco',
+  blanco: 'Blanco',
+  blnaco: 'Blanco',
+  blaco: 'Blanco',
+  natural: 'Natural',
+  'natural titanium': 'Natural',
+  'titanio natural': 'Natural',
+  natual: 'Natural',
+  desert: 'Desert',
+  'desert titanium': 'Desert',
+  'titanio desierto': 'Desert',
+  desierto: 'Desert',
+  blue: 'Azul',
+  'blue titanium': 'Azul',
+  'titanio azul': 'Azul',
+  azul: 'Azul',
+  'sierra blue': 'Sierra Blue',
+  'azul sierra': 'Sierra Blue',
+  'pacific blue': 'Azul Pacífico',
+  'deep blue': 'Azul Oscuro',
+  pink: 'Rosa',
+  rosa: 'Rosa',
+  rosado: 'Rosa',
+  gold: 'Dorado',
+  dorado: 'Dorado',
+  oro: 'Dorado',
+  graphite: 'Grafito',
+  grafito: 'Grafito',
+  silver: 'Silver',
+  plata: 'Silver',
+  plateado: 'Silver',
+  green: 'Verde',
+  verde: 'Verde',
+  'alpine green': 'Verde Alpino',
+  'verde alpino': 'Verde Alpino',
+  purple: 'Violeta',
+  violeta: 'Violeta',
+  morado: 'Violeta',
+  'deep purple': 'Deep Purple',
+  lila: 'Lila',
+  lilac: 'Lila',
+  lavender: 'Lila',
+  lavanda: 'Lila',
+  red: 'Rojo',
+  rojo: 'Rojo',
+  'product red': 'Rojo',
+  yellow: 'Amarillo',
+  amarillo: 'Amarillo',
+  orange: 'Naranja',
+  naranja: 'Naranja',
+  'cosmic orange': 'Naranja',
+  gray: 'Gris',
+  grey: 'Gris',
+  gris: 'Gris',
+  'space gray': 'Gris',
+  'space grey': 'Gris',
+  'gris espacial': 'Gris',
+  midnight: 'Midnight',
+  medianoche: 'Midnight',
+  starlight: 'Starlight',
+  'blanco estelar': 'Starlight',
+  ultramarine: 'Ultramar',
+  ultramar: 'Ultramar',
+  teal: 'Teal',
+  'verde azulado': 'Teal',
+  'todos los colores': 'Todos los colores'
+};
+
+export const normalizarColor = (raw) => {
+  const limpio = String(raw || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!limpio) return 'Consultar';
+  const clave = limpio.toLowerCase();
+  if (MAPA_COLORES[clave]) return MAPA_COLORES[clave];
+  const sinTitanium = clave.replace(/\btitanium\b|\btitanio\b/g, '').replace(/\s+/g, ' ').trim();
+  if (sinTitanium && MAPA_COLORES[sinTitanium]) return MAPA_COLORES[sinTitanium];
+  return capitalizar(limpio);
+};
+
 export const normalizarAlmacenamiento = (raw) => {
   const m = String(raw || '').match(/(\d+)\s*(GB|TB)/i);
   if (!m) return '128GB';
@@ -51,7 +142,6 @@ export const normalizarModelo = (raw) => {
   if (!s) return '';
   const low = s.toLowerCase();
 
-  // Normaliza iPhones (ej: "16 pro max", "17", "12 PRO", "iphone 13 mini", "17 air")
   const mNum = low.match(/(?:iphone\s*)?\b(1[1-9]|[6-9]|x[sr]?|se(?:\s*\d)?)\b(.*)$/i);
   if (mNum) {
     const num = mNum[1].toUpperCase();
@@ -125,7 +215,7 @@ const crearItem = ({ proveedor, modelo, almacenamiento, color, bateriaReal, esSe
     proveedor,
     modelo: modNorm,
     almacenamiento: capNorm,
-    color: capitalizar(color || 'Consultar'),
+    color: normalizarColor(color),
     bateriaReal: batNum,
     esSellado: !!esSellado,
     costoUSD: Math.round((parseFloat(costoUSD) || 0) * 100) / 100,
@@ -180,7 +270,6 @@ export const parsearIconnecture = (texto) => {
       } else if (/^(\d{2,3})\s*%$/.test(l)) {
         bateriaReal = parseInt(l.match(/^(\d{2,3})/)[1], 10);
       } else if (!costoUSD && /^USD\s*([\d.,]+)$/i.test(l)) {
-        // Toma únicamente el primer "USD XXX" (el costo real) e ignora "+USD 20" o "800"
         costoUSD = parsearNumero(l.match(/^USD\s*([\d.,]+)$/i)[1]);
       } else if (/^ocultar$/i.test(low)) {
         vioOcultar = true;
@@ -254,7 +343,6 @@ export const parsearNico = (texto) => {
       return;
     }
 
-    // Encabezado de modelo (ej: "iPhone 13 Pro Max")
     if (/^iphone\s+/i.test(linea) && !linea.includes('·') && !/USD/i.test(linea)) {
       cerrarRegistro(idx);
       modeloActual = linea;
@@ -317,7 +405,6 @@ export const parsearRoman = (texto) => {
       }
     }
 
-    // Respaldo si se pegó con espacios en vez de tabulaciones
     const mFallback = linea.match(/^(?:📱\s*)?(.+?)\s+(\d+\s*(?:GB|TB))\s+([A-ZÁÉÍÓÚÑa-záéíóúñ\s]+?)\s+(?:🔋\s*)?(\d{2,3}%|sellado)\s+USD\s*([\d.,]+)/i);
     if (mFallback) {
       const esSellado = /sellado/i.test(mFallback[4]);
@@ -389,7 +476,7 @@ export const parsearGenaro = (texto) => {
   return items;
 };
 
-// 5. PARSER SELLADOS (Para pegar actualizaciones rápidas desde Gemini o proveedor)
+// 5. PARSER SELLADOS
 export const parsearSellados = (texto) => {
   if (!texto || !texto.trim()) return [];
   const lineas = texto.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -410,7 +497,7 @@ export const parsearSellados = (texto) => {
     const modelo = normalizarModelo(parteModelo);
 
     const mColor = linea.match(/🎨\s*([^|💵💰]+)/);
-    const color = mColor ? mColor[1].trim() : 'Todos los colores';
+    const color = mColor ? normalizarColor(mColor[1]) : 'Todos los colores';
 
     items.push({
       id: `sel_${Date.now()}_${idx}`,
