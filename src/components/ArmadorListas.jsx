@@ -473,14 +473,51 @@ export default function ArmadorListas({
       }));
 
     const todos = [...selladosEval, ...usadosConsolidados];
-    const q = busqueda.toLowerCase().trim();
+    const parsearBusqueda = (raw) => {
+      const limpio = String(raw || '').toLowerCase().trim();
+      if (!limpio) return { linea: null, variante: null, tokens: [] };
+
+      const norm = limpio
+        .replace(/\bpro\s+max\b/g, '__promax__')
+        .replace(/\bpromax\b/g, '__promax__')
+        .replace(/\bpm\b/g, '__promax__')
+        .replace(/\biphone\b/g, ' ')
+        .replace(/\b(1[1-9])e\b/g, '$1 __e__');
+
+      let linea = null;
+      let variante = null;
+      const tokens = [];
+
+      norm.split(/\s+/).filter(Boolean).forEach(tok => {
+        if (!linea && /^(1[1-9]|[6-9]|se)$/.test(tok)) {
+          linea = tok === 'se' ? 'SE' : tok;
+        } else if (!linea && /^(xs|xr|x)$/.test(tok)) {
+          linea = 'X';
+          if (tok !== 'x') tokens.push(tok);
+        } else if (!variante && tok === '__promax__') variante = 'Pro Max';
+        else if (!variante && tok === 'pro') variante = 'Pro';
+        else if (!variante && tok === 'base') variante = 'Base';
+        else if (!variante && tok === 'plus') variante = 'Plus';
+        else if (!variante && tok === 'mini') variante = 'Mini';
+        else if (!variante && tok === 'air') variante = 'Air';
+        else if (!variante && tok === '__e__') variante = 'e';
+        else tokens.push(tok);
+      });
+
+      return { linea, variante, tokens };
+    };
+
+    const busq = parsearBusqueda(busqueda);
+    const lineaActiva = busq.linea || (filtroLinea !== 'todas' ? filtroLinea : null);
+    const varianteActiva = busq.variante || (filtroVariante !== 'todas' ? filtroVariante : null);
 
     return todos.filter(it => {
+      const varItem = /\b16e\b/i.test(it.modelo) ? 'e' : it.meta.variante;
       if (filtroCond === 'usados' && it.esSellado) return false;
       if (filtroCond === 'sellados' && !it.esSellado) return false;
       if (filtroProv !== 'todos' && it.proveedor !== filtroProv) return false;
-      if (filtroLinea !== 'todas' && it.meta.linea !== filtroLinea) return false;
-      if (filtroVariante !== 'todas' && it.meta.variante !== filtroVariante) return false;
+      if (lineaActiva && it.meta.linea !== lineaActiva) return false;
+      if (varianteActiva && varItem !== varianteActiva) return false;
       if (filtroCap !== 'todas' && it.almacenamiento !== filtroCap) return false;
 
       if (filtroBat === '100' && it.batMostrada < 100) return false;
@@ -489,9 +526,9 @@ export default function ArmadorListas({
       if (filtroBat === 'reemplazo' && !it.fueAjustadaBat) return false;
       if (filtroBat === 'detalles' && !it.detalle) return false;
 
-      if (q) {
-        const blob = `${it.modelo} ${it.almacenamiento} ${it.color} ${it.proveedor} ${it.detalle || ''} ${it.esSellado ? 'sellado nuevo' : 'usado seminuevo'}`.toLowerCase();
-        if (!blob.includes(q)) return false;
+      if (busq.tokens.length > 0) {
+        const blob = `${it.modelo} ${it.almacenamiento} ${formatearAlmacenamiento(it.almacenamiento)} ${it.color} ${it.proveedor} ${it.batMostrada}% ${it.precioFinalUSD} ${it.detalle || ''} ${it.esSellado ? 'sellado nuevo' : 'usado seminuevo'}`.toLowerCase();
+        if (!busq.tokens.every(t => blob.includes(t))) return false;
       }
       return true;
     }).sort((a, b) => {
@@ -1054,7 +1091,10 @@ export default function ArmadorListas({
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 text-xs">
             <div className="col-span-2 sm:col-span-4 relative">
               <i className="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-slate-500 text-[11px]"></i>
-              <input type="text" placeholder="Buscar modelo, color, detalle..." value={busqueda} onChange={e => setBusqueda(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white text-xs focus:outline-none focus:border-purple-500" />
+              <input type="text" placeholder="Ej: 16 base, 16 pro, 16 pm 256 negro..." value={busqueda} onChange={e => setBusqueda(e.target.value)} className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-white text-xs focus:outline-none focus:border-purple-500" />
+              {busqueda && (
+                <button type="button" onClick={() => setBusqueda('')} className="absolute right-2 top-1.5 text-slate-400 hover:text-white text-xs px-1" title="Limpiar búsqueda"><i className="fa-solid fa-xmark"></i></button>
+              )}
             </div>
             <select value={filtroProv} onChange={e => setFiltroProv(e.target.value)} className="col-span-1 sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-bold">
               <option value="todos">Prov: Todos</option>
@@ -1086,17 +1126,37 @@ export default function ArmadorListas({
             </select>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[10px] font-bold text-slate-500 uppercase mr-1">Línea:</span>
-            <button type="button" onClick={() => setFiltroLinea('todas')} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === 'todas' ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}>Todas</button>
-            {lineasDisponibles.map(l => (
-              <button key={l} type="button" onClick={() => setFiltroLinea(filtroLinea === l ? 'todas' : l)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === l ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
-                {l}
-              </button>
-            ))}
-            {(filtroProv !== 'todos' || filtroLinea !== 'todas' || filtroVariante !== 'todas' || filtroCap !== 'todas' || filtroBat !== 'todas' || busqueda) && (
-              <button type="button" onClick={() => { setFiltroProv('todos'); setFiltroLinea('todas'); setFiltroVariante('todas'); setFiltroCap('todas'); setFiltroBat('todas'); setBusqueda(''); setExcluidosIds({}); }} className="ml-auto text-[10px] text-rose-400 hover:underline font-bold">Limpiar filtros</button>
-            )}
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] font-bold text-slate-500 uppercase mr-1 w-12">Línea:</span>
+              <button type="button" onClick={() => setFiltroLinea('todas')} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === 'todas' ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'}`}>Todas</button>
+              {lineasDisponibles.map(l => (
+                <button key={l} type="button" onClick={() => setFiltroLinea(filtroLinea === l ? 'todas' : l)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroLinea === l ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
+                  {l}
+                </button>
+              ))}
+              {(filtroProv !== 'todos' || filtroLinea !== 'todas' || filtroVariante !== 'todas' || filtroCap !== 'todas' || filtroBat !== 'todas' || busqueda) && (
+                <button type="button" onClick={() => { setFiltroProv('todos'); setFiltroLinea('todas'); setFiltroVariante('todas'); setFiltroCap('todas'); setFiltroBat('todas'); setBusqueda(''); setExcluidosIds({}); }} className="ml-auto text-[10px] text-rose-400 hover:underline font-bold">Limpiar filtros</button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] font-bold text-slate-500 uppercase mr-1 w-12">Modelo:</span>
+              {[
+                { id: 'todas', lbl: 'Todos' },
+                { id: 'Base', lbl: 'Base' },
+                { id: 'Plus', lbl: 'Plus' },
+                { id: 'Pro', lbl: 'Pro' },
+                { id: 'Pro Max', lbl: 'Pro Max' },
+                { id: 'Air', lbl: 'Air' },
+                { id: 'Mini', lbl: 'Mini' },
+                { id: 'e', lbl: '16e' }
+              ].map(v => (
+                <button key={v.id} type="button" onClick={() => setFiltroVariante(filtroVariante === v.id ? 'todas' : v.id)} className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${filtroVariante === v.id ? 'bg-cyan-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'}`}>
+                  {v.lbl}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
