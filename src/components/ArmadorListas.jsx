@@ -34,13 +34,15 @@ const EMOJI_LINEA = {
   '11': '📱'
 };
 
-const PIE_SELLADOS = [
+const armarPieAccesorios = (incluyeUsados) => [
   '📱 ¡Todos nuestros equipos incluyen! 🎁',
   '',
   '✅ Funda protectora.',
   '✅ Vidrio templado.',
   '✅ Cable cargador.',
-  '✅ Garantía oficial de 1 año.',
+  incluyeUsados
+    ? '✅ Garantía oficial de 1 año para los sellados y garantía escrita por contrato para los seminuevos.'
+    : '✅ Garantía oficial de 1 año.',
   '✅ Traspaso completo de todos tus datos.',
   '✅ Asesoramiento y ayuda para activar tu eSIM.',
   '',
@@ -292,7 +294,7 @@ export default function ArmadorListas({
     setPanelAbierto('');
   };
 
-  // Cálculo de precio: cambio de batería (≤87% → 100%) SOLO aplica hasta línea 15 (línea 16+ mantiene batería real)
+  // Regla de cambio de batería (≤87% → 100%): SOLO hasta línea 15 (16+ mantiene su batería real)
   const calcularPrecioItem = (item) => {
     const meta = extraerMetaModelo(item.modelo);
     const batReal = parseInt(item.bateriaReal, 10) || 100;
@@ -670,30 +672,39 @@ export default function ArmadorListas({
       return `- ${g.modelo} | ${capTxt} | 🔋 ${g.batTexto} | 🎨 ${g.coloresTexto}${detTxt} | ${precioTxt}`;
     };
 
-    const agruparPorLinea = (lista, sufijoTitulo = '') => {
+    // Genera bloques con renglón en blanco entre título y cada equipo (y nunca corta un título solo en IG)
+    const construirBloquesPorLinea = (lista, sufijoTitulo = '') => {
       const mapa = {};
       lista.forEach(g => {
         const lin = g.meta.linea || 'Otro';
         if (!mapa[lin]) mapa[lin] = { linea: lin, genNum: g.meta.genNum, items: [] };
         mapa[lin].items.push(g);
       });
-      return Object.values(mapa)
+      const out = [];
+      Object.values(mapa)
         .sort((a, b) => b.genNum - a.genNum)
-        .map(gr => {
+        .forEach(gr => {
           const em = EMOJI_LINEA[gr.linea] || '📱';
           const tit = gr.linea === 'Otro'
             ? `📱 OTROS EQUIPOS${sufijoTitulo}`
             : `📱 LÍNEA iPHONE ${gr.linea}${sufijoTitulo} ${em}`;
-          return [tit, ...gr.items.map(formatearRenglon)].join('\n');
+          const renglones = gr.items.map(formatearRenglon);
+          if (renglones.length > 0) {
+            out.push(`${tit}\n\n${renglones[0]}`);
+            for (let i = 1; i < renglones.length; i++) {
+              out.push(renglones[i]);
+            }
+          }
         });
+      return out;
     };
 
     const bloques = [];
     if (selladosSel.length > 0) {
-      bloques.push(...agruparPorLinea(selladosSel, usadosSel.length > 0 ? ' (SELLADOS)' : ''));
+      bloques.push(...construirBloquesPorLinea(selladosSel, usadosSel.length > 0 ? ' (SELLADOS)' : ''));
     }
     if (usadosSel.length > 0) {
-      bloques.push(...agruparPorLinea(usadosSel, selladosSel.length > 0 ? ' (SEMINUEVOS)' : ''));
+      bloques.push(...construirBloquesPorLinea(usadosSel, selladosSel.length > 0 ? ' (SEMINUEVOS)' : ''));
     }
 
     const pies = [];
@@ -701,7 +712,7 @@ export default function ArmadorListas({
       pies.push('⚠️ Valores en pesos sujetos a cotización del dólar del día.');
     }
     if (selladosSel.length > 0) {
-      pies.push(PIE_SELLADOS);
+      pies.push(armarPieAccesorios(usadosSel.length > 0));
     }
 
     const encabezado = modoOferta ? `🔥 OFERTAS ESPECIALES DISPONIBLES 🔥` : '';
@@ -1229,6 +1240,9 @@ export default function ArmadorListas({
                           <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold border ${item.fueAjustadaBat ? 'bg-amber-950 text-amber-300 border-amber-500/50' : 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'}`} title={item.fueAjustadaBat ? `Batería real: ${item.bateriaReal}% (al cliente se muestra 100%)` : ''}>
                             🔋 {item.batMostrada}%{item.fueAjustadaBat ? ` (real ${item.bateriaReal}%)` : ''}
                           </span>
+                        )}
+                        {item.estadoProveedor === 'Ingresando' && (
+                          <span className="bg-amber-950/80 border border-amber-500/50 text-amber-300 px-1.5 py-0.2 rounded text-[9px] font-bold">⏳ Ingresando</span>
                         )}
                         {item.motivoIngreso === 'mejor_precio' && (
                           <span className="bg-emerald-950 border border-emerald-500/50 text-emerald-300 px-1.5 py-0.2 rounded text-[9px] font-black">💰 -U$D {item.ahorroVsPropioUSD} vs propio</span>
