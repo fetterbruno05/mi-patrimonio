@@ -240,7 +240,7 @@ export const parsearNumero = (str) => {
   return parseFloat(limpio) || 0;
 };
 
-const crearItem = ({ proveedor, modelo, almacenamiento, color, bateriaReal, esSellado, costoUSD, detalle = '', grado = '' }, idx) => {
+const crearItem = ({ proveedor, modelo, almacenamiento, color, bateriaReal, esSellado, costoUSD, detalle = '', grado = '', estadoProveedor = '' }, idx) => {
   const modNorm = normalizarModelo(modelo);
   const capNorm = normalizarAlmacenamiento(almacenamiento);
   const batNum = esSellado ? 100 : (parseInt(bateriaReal, 10) || 100);
@@ -257,20 +257,31 @@ const crearItem = ({ proveedor, modelo, almacenamiento, color, bateriaReal, esSe
     descuentoDetalleUSD: 0,
     precioManualUSD: null,
     grado: String(grado || '').trim(),
+    estadoProveedor: String(estadoProveedor || '').trim(),
     manual: false
   };
 };
 
-// 1. PARSER ICONNECTURE (Lista mayorista interna)
+// 1. PARSER ICONNECTURE (Soporta encabezados de grupo "... · X equipos · por GB y batería" y avisos internos)
 export const parsearIconnecture = (texto) => {
   if (!texto || !texto.trim()) return [];
   const lineas = texto.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const bloques = [];
   let actual = null;
 
+  const regexEncabezadoGrupo = /(?:[·•]\s*\d+\s*equipos?\b|por\s+gb\s+y\s+bater[ií]a)/i;
+  const regexAvisoInterno = /^(?:volvi[oó]\s+del\s+t[eé]cnico|carg[aá]\s+el\s+precio)/i;
   const regexCabecera = /^(.+?)\s*(\d+\s*(?:GB|TB))\s*[·•]\s*(.+?)(?:IMEI.*)?$/i;
 
   lineas.forEach(linea => {
+    if (regexEncabezadoGrupo.test(linea)) {
+      if (actual) {
+        bloques.push(actual);
+        actual = null;
+      }
+      return;
+    }
+
     const m = linea.match(regexCabecera);
     if (m) {
       if (actual) bloques.push(actual);
@@ -307,7 +318,15 @@ export const parsearIconnecture = (texto) => {
         costoUSD = parsearNumero(l.match(/^USD\s*([\d.,]+)$/i)[1]);
       } else if (/^ocultar$/i.test(low)) {
         vioOcultar = true;
-      } else if (vioOcultar && !/^detalle\s*\(opcional\)$/i.test(low) && !/^precio$/i.test(low) && l !== '—' && l !== '-') {
+      } else if (
+        vioOcultar &&
+        !/^detalle\s*\(opcional\)$/i.test(low) &&
+        !/^precio$/i.test(low) &&
+        !regexAvisoInterno.test(l) &&
+        !regexEncabezadoGrupo.test(l) &&
+        l !== '—' &&
+        l !== '-'
+      ) {
         detalle = detalle ? `${detalle} • ${l}` : l;
       }
     }
@@ -329,7 +348,7 @@ export const parsearIconnecture = (texto) => {
   return items;
 };
 
-// 2. PARSER NICO (Descarta Vendido / Reservado automáticamente)
+// 2. PARSER NICO (Soporta el nuevo formato vertical y mantiene compatibilidad con el anterior)
 export const parsearNico = (texto) => {
   if (!texto || !texto.trim()) return [];
   const lineas = texto.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -345,20 +364,45 @@ export const parsearNico = (texto) => {
         proveedor: 'Nico',
         modelo: regActual.modelo,
         almacenamiento: regActual.almacenamiento,
-        color: regActual.color,
+        color: regActual.color || 'Consultar',
         bateriaReal: regActual.bateriaReal,
         esSellado: regActual.esSellado,
         costoUSD: regActual.costoUSD,
-        grado: regActual.grado
+        grado: regActual.grado,
+        estadoProveedor: regActual.estadoProveedor || ''
       }, idx));
     }
     regActual = null;
   };
 
-  const regexSpec = /^(\d+\s*(?:GB|TB))\s*[·•]\s*([^·•]+?)\s*[·•]\s*(\d{2,3}\s*%|sellado)(?:\s*[·•]\s*(.*))?$/i;
+  const regexNuevoHeader = /^iphone\s+(.+?)\s+(\d+\s*(?:GB|TB))$/i;
+  const regexSpecViejo = /^(\d+\s*(?:GB|TB))\s*[·•]\s*([^·•]+?)\s*[·•]\s*(\d{2,3}\s*%|sellado)(?:\s*[·•]\s*(.*))?$/i;
 
   lineas.forEach((linea, idx) => {
-    const mSpec = linea.match(regexSpec);
+    if (/^📷+$/.test(linea)) return;
+    if (/^(comprar|reservar|pedir)$/i.test(linea)) return;
+    if (/^\$\s*[\d.,]+$/.test(linea)) return;
+
+    // Formato nuevo: "iPhone 14 Pro 128 GB"
+    const mNuevo = linea.match(regexNuevoHeader);
+    if (mNuevo) {
+      cerrarRegistro(idx);
+      regActual = {
+        modelo: `iPhone ${mNuevo[1].trim()}`,
+        almacenamiento: mNuevo[2].trim(),
+        color: '',
+        bateriaReal: 100,
+        esSellado: false,
+        grado: '',
+        costoUSD: 0,
+        disponible: true,
+        estadoProveedor: ''
+      };
+      return;
+    }
+
+    // Formato anterior: "128 GB · Black · 91% · A+"
+    const mSpec = linea.match(regexSpecViejo);
     if (mSpec) {
       cerrarRegistro(idx);
       const batRaw = mSpec[3].toLowerCase();
@@ -372,11 +416,13 @@ export const parsearNico = (texto) => {
         esSellado: esSel,
         grado: gradoLimpio,
         costoUSD: 0,
-        disponible: true
+        disponible: true,
+        estadoProveedor: ''
       };
       return;
     }
 
+    // Encabezado solo modelo del formato anterior ("iPhone 16 Pro")
     if (/^iphone\s+/i.test(linea) && !linea.includes('·') && !/USD/i.test(linea)) {
       cerrarRegistro(idx);
       modeloActual = linea;
@@ -384,13 +430,41 @@ export const parsearNico = (texto) => {
     }
 
     if (regActual) {
+      const mBat = linea.match(/^bater[ií]a\s+(\d{2,3})\s*%$/i);
+      if (mBat) {
+        regActual.bateriaReal = parseInt(mBat[1], 10);
+        return;
+      }
+      if (/^sellado$/i.test(linea)) {
+        regActual.esSellado = true;
+        regActual.bateriaReal = 100;
+        return;
+      }
+      const mGrado = linea.match(/^grado\s+(.+)$/i);
+      if (mGrado) {
+        regActual.grado = mGrado[1].trim();
+        return;
+      }
+      if (/^disponible$/i.test(linea)) {
+        regActual.disponible = true;
+        return;
+      }
+      if (/^ingresando$/i.test(linea)) {
+        regActual.disponible = true;
+        regActual.estadoProveedor = 'Ingresando';
+        return;
+      }
+      if (/^(vendido|reservado|agotado|sin stock)$/i.test(linea)) {
+        regActual.disponible = false;
+        return;
+      }
       const mUsd = linea.match(/^USD\s*([\d.,]+)$/i);
       if (mUsd && !regActual.costoUSD) {
         regActual.costoUSD = parsearNumero(mUsd[1]);
         return;
       }
-      if (/^(vendido|reservado|agotado|sin stock)$/i.test(linea)) {
-        regActual.disponible = false;
+      if (!regActual.color && !/\d/.test(linea)) {
+        regActual.color = linea;
       }
     }
   });
