@@ -1276,7 +1276,12 @@ import ArmadorListas from './components/ArmadorListas.jsx';
         // Compatibilidad con movimientos cargados antes de este nivel (cruza por IMEI o título contra reparacionesFin)
         const det = mov.detalle || '';
         const tit = (mov.titulo || '').toLowerCase();
-        const esCuentaTallerOGremio = (itemDeuda.motivo || '').toLowerCase().includes('reparaci') || (itemDeuda.motivo || '').toLowerCase().includes('50%') || det.includes('IMEI:') || det.includes('Rep (');
+        const motLow = (itemDeuda.motivo || '').toLowerCase();
+        const deudLow = (itemDeuda.deudor || '').toLowerCase();
+        if (motLow.includes('venta') || motLow.includes('cargador') || motLow.includes('bonus') || deudLow.includes('ventas')) {
+          return { valUSD, repUSD: 0, ganUSD: valUSD, esAbono: false };
+        }
+        const esCuentaTallerOGremio = motLow.includes('reparaci') || motLow.includes('50%') || motLow.includes('taller') || motLow.includes('gremio') || det.includes('Rep (');
 
         if (esCuentaTallerOGremio) {
           const matchImei = det.match(/\b\d{15}\b/);
@@ -10468,7 +10473,7 @@ import ArmadorListas from './components/ArmadorListas.jsx';
                     return false;
                   };
 
-                  let idxC = deudasCb.findIndex(d => (d.movimientos || []).some(coincideMovCliente));
+                  let idxC = deudasCb.findIndex(d => !(d.motivo || '').toLowerCase().includes('venta') && !(d.deudor || '').toLowerCase().includes('ventas') && (d.movimientos || []).some(coincideMovCliente));
                   if (idxC === -1) {
                     idxC = deudasCb.findIndex(d => 
                       (d.motivo || '').toLowerCase().includes('taller') || 
