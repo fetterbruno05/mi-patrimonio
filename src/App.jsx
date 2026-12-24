@@ -4,6 +4,7 @@ import { descargarPDFRecepcion as generarPDFRecepcion, descargarPDFGarantia as g
 import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, exportarResumenContableCSV } from './utils/csv.js';
 import ConsultasCRM from './components/ConsultasCRM.jsx';
 import ArmadorListas from './components/ArmadorListas.jsx';
+import BonosPuntuales from './components/BonosPuntuales.jsx';
 
     class ErrorBoundary extends Component {
       constructor(props) { super(props); this.state = { hasError: false, errorInfo: null }; }
@@ -1977,7 +1978,9 @@ import ArmadorListas from './components/ArmadorListas.jsx';
           return item.vendioCargador ? 1 : 0;
       };
 
-      const aplicarBonusVentasSiCorresponde = (mesKey, ventasLista, deudasCobrarLista, bonosMapOriginal) => {
+      const contarEquiposVenta = (v) => (v.esCargadorSuelto || v.esBonoPuntual) ? 0 : (parseInt(v.cantidad) || 1);
+        
+        const aplicarBonusVentasSiCorresponde = (mesKey, ventasLista, deudasCobrarLista, bonosMapOriginal) => {
           const bonosAc = { ...(bonosMapOriginal || {}) };
           const deudasAc = [...(deudasCobrarLista || [])];
           const eqMes = (ventasLista || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesKey ? acc + (v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1)) : acc, 0);
@@ -2087,7 +2090,126 @@ import ArmadorListas from './components/ArmadorListas.jsx';
           setMostrarCargadorSuelto(false);
       };
       
-      const registrarVenta = (e) => {
+      const registrarBonoPuntual = ({ motivo, monto, moneda, destino, walletId }) => {
+          const motivoTrim = (motivo || '').trim();
+          const montoNum = parseFloat(monto) || 0;
+          if (!motivoTrim) return alert('Ingresá el motivo del bono.');
+          if (montoNum <= 0) return alert('Ingresá un monto mayor a 0.');
+          if (destino === 'billetera' && !walletId) return alert('Elegí a qué billetera ingresó el bono.');
+
+          const monBono = moneda || 'ARS';
+          const fechaHoy = new Date().toLocaleDateString('es-AR');
+          const tsNow = Date.now();
+
+          let activosAc = [...(db.activos || [])];
+          let deudasCobrarAc = [...(db.deudasCobrar || [])];
+          let regIngresosAc = [...(db.registroIngresos || [])];
+          let destinoDetalle = 'Solo estadísticas';
+
+          if (destino === 'cobrar') {
+              const deudor = "Local / Negocio (Ventas)";
+              const motivoCuenta = "Bonos Puntuales / Extras";
+              const movBono = {
+                  id: tsNow + 2,
+                  fecha: fechaHoy,
+                  titulo: `Bono: ${motivoTrim}`,
+                  detalle: `Bono puntual (${montoNum.toLocaleString('es-AR')} ${monBono})`,
+                  monto: montoNum,
+                  moneda: monBono,
+                  tipo: 'cargo'
+              };
+              const idxB = deudasCobrarAc.findIndex(d => d.deudor === deudor && d.motivo === motivoCuenta && d.moneda === monBono);
+              if (idxB !== -1) {
+                  deudasCobrarAc[idxB] = {
+                      ...deudasCobrarAc[idxB],
+                      monto: monBono === 'ARS' ? Math.round(parseFloat(deudasCobrarAc[idxB].monto) + montoNum) : redondear(parseFloat(deudasCobrarAc[idxB].monto) + montoNum),
+                      movimientos: [movBono, ...(deudasCobrarAc[idxB].movimientos || [])]
+                  };
+              } else {
+                  deudasCobrarAc.unshift({
+                      id: tsNow + 1,
+                      fechaTimestamp: tsNow,
+                      deudor,
+                      motivo: motivoCuenta,
+                      monto: monBono === 'ARS' ? Math.round(montoNum) : redondear(montoNum),
+                      moneda: monBono,
+                      fecha: fechaHoy,
+                      movimientos: [movBono]
+                  });
+              }
+              destinoDetalle = 'Cuentas a Cobrar';
+          } else if (destino === 'billetera') {
+              activosAc = procesarReembolsoWallet(walletId, montoNum, monBono, activosAc);
+              const walletObj = activosAc.find(w => w.id === parseInt(walletId));
+              destinoDetalle = walletObj ? walletObj.nombre : 'Billetera';
+              regIngresosAc = [{
+                  id: tsNow + 3,
+                  fechaTimestamp: tsNow,
+                  fecha: fechaHoy,
+                  origen: `Bono: ${motivoTrim}`,
+                  concepto: 'Bono puntual',
+                  monto: montoNum,
+                  moneda: monBono,
+                  montoUSD: aUSDBase(montoNum, monBono, db.cotizacionDolar),
+                  destinoTipo: 'billetera',
+                  walletId: walletObj ? walletObj.id : null,
+                  walletNombre: destinoDetalle,
+                  supervisadaARCA: walletObj ? esWalletSupervisadaARCA(walletObj) : false
+              }, ...regIngresosAc];
+          }
+
+          const regBono = {
+              id: tsNow,
+              fechaTimestamp: tsNow,
+              fecha: fechaHoy,
+              cantidad: 0,
+              esBonoPuntual: true,
+              motivoBono: motivoTrim,
+              destinoBono: destino,
+              destinoDetalle,
+              modelo: '',
+              comisionUnitaria: 0,
+              totalComision: montoNum,
+              moneda: monBono,
+              vendioCargador: false,
+              cantidadCargadores: 0,
+              comisionCargadorUSD: 0
+          };
+
+          const log = generarLog('Registró Bono Puntual', `Bono "${motivoTrim}" por ${montoNum} ${monBono} (${destinoDetalle}).`, regBono);
+          guardarEnNube({
+              ...db,
+              activos: activosAc,
+              deudasCobrar: deudasCobrarAc,
+              registroIngresos: regIngresosAc,
+              ventas: [regBono, ...(db.ventas || [])],
+              actividad: [log, ...(db.actividad || [])].slice(0, 500)
+          });
+          return true;
+      };
+
+      const editarBonoPuntual = (idBono, { motivo, monto, moneda }) => {
+          const motivoTrim = (motivo || '').trim();
+          const montoNum = parseFloat(monto) || 0;
+          if (!motivoTrim || montoNum <= 0) return alert('Completá motivo y monto válidos.');
+          const ventasAc = (db.ventas || []).map(v => v.id === idBono ? {
+              ...v,
+              motivoBono: motivoTrim,
+              totalComision: montoNum,
+              moneda: moneda || v.moneda || 'ARS'
+          } : v);
+          const log = generarLog('Editó Bono Puntual', `Actualizó bono a "${motivoTrim}" (${montoNum} ${moneda}).`);
+          guardarEnNube({ ...db, ventas: ventasAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+          return true;
+      };
+
+      const eliminarBonoPuntual = (itemBono) => {
+          if (!window.confirm(`¿Seguro querés eliminar el bono "${itemBono.motivoBono}" (${itemBono.totalComision} ${itemBono.moneda})?\n\nEsto no modifica billeteras ni Cuentas a Cobrar.`)) return;
+          const log = generarLog('Eliminó Bono Puntual', `Borró el bono "${itemBono.motivoBono}" (${itemBono.totalComision} ${itemBono.moneda}).`);
+          guardarEnNube({ ...db, ventas: (db.ventas || []).filter(v => v.id !== itemBono.id), actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+      };
+        
+        const registrarVenta = (e) => {
           e.preventDefault();
           if (!nuevaVenta.modelo.trim()) return alert('Ingresá el modelo del equipo vendido.');
           if (nuevaVenta.imei.length !== 15) return alert('El IMEI debe tener exactamente 15 números.');
