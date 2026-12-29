@@ -57,7 +57,8 @@ export const exportarVentasCSV = (ventasLista, nombrePeriodo, cotizacionDolar = 
 
   (ventasLista || []).forEach(v => {
     const esCarg = !!v.esCargadorSuelto;
-    const cantEq = esCarg ? 0 : (parseInt(v.cantidad) || 1);
+    const esBono = !!v.esBonoPuntual;
+    const cantEq = (esCarg || esBono) ? 0 : (parseInt(v.cantidad) || 1);
     const cantCarg = v.cantidadCargadores !== undefined && v.cantidadCargadores !== null && v.cantidadCargadores !== ''
       ? Math.max(0, parseInt(v.cantidadCargadores) || 0)
       : (v.vendioCargador ? 1 : 0);
@@ -65,12 +66,12 @@ export const exportarVentasCSV = (ventasLista, nombrePeriodo, cotizacionDolar = 
     const comiEqUSD = aUSDBase(v.totalComision || 0, v.moneda || 'ARS', coti);
     const totUSD = redondear(comiEqUSD + comiCargUSD);
     const totARS = Math.round(totUSD * coti);
-    const tipo = esCarg ? 'Cargador Suelto' : v.esFantasma ? 'Ajuste Previo' : v.modelo ? 'Equipo Individual' : 'Carga Grupal';
+    const tipo = esBono ? 'Bono Puntual' : esCarg ? 'Cargador Suelto' : v.esFantasma ? 'Ajuste Previo' : v.modelo ? 'Equipo Individual' : 'Carga Grupal';
 
     filas.push([
       v.fecha || '-',
       tipo,
-      esCarg ? (v.notaCargador || 'Cargador suelto') : (v.modelo || v.notaFantasma || 'Grupal'),
+      esBono ? (v.motivoBono || 'Bono puntual') : esCarg ? (v.notaCargador || 'Cargador suelto') : (v.modelo || v.notaFantasma || 'Grupal'),
       v.almacenamiento || '',
       v.color || '',
       v.bateria || '',
