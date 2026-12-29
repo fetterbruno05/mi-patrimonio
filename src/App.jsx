@@ -5,6 +5,7 @@ import { exportarVentasCSV, exportarGastosCSV, exportarHistorialTallerCSV, expor
 import ConsultasCRM from './components/ConsultasCRM.jsx';
 import ArmadorListas from './components/ArmadorListas.jsx';
 import BonosPuntuales from './components/BonosPuntuales.jsx';
+import MovimientosCaja from './components/MovimientosCaja.jsx';
 
     class ErrorBoundary extends Component {
       constructor(props) { super(props); this.state = { hasError: false, errorInfo: null }; }
@@ -32,6 +33,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
         historialPatrimonio: [],
         configComercial: null,
         registroIngresos: [],
+        movimientosCaja: [],
         consultas: [],
         catalogoEquipos: null,
         stock: [], ventas: [], taller: [], reparacionesFin: [], rmaProveedores: [],
@@ -45,6 +47,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
 
     const TITULOS_VISTAS = {
       patrimonio: 'Patrimonio Real',
+        movimientos: 'Movimientos de Caja',
       gastos: 'Gastos y Análisis',
       ventas: 'Ventas de Equipos',
       taller: 'Taller Activo',
@@ -80,7 +83,8 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
       const [monedaVisual, setMonedaVisual] = useState('USD'); 
       const [modoPrivado, setModoPrivado] = useState(false); 
 
-      const [nuevoActivo, setNuevoActivo] = useState({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '', supervisadaARCA: true });
+      const [nuevoActivo, setNuevoActivo] = useState({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '', supervisadaARCA: true, origenCompra: 'propio', walletPagoId: '' });
+      const [abrirIngresoExterno, setAbrirIngresoExterno] = useState(false);
       const [revisionTnaCola, setRevisionTnaCola] = useState([]);
       const [revisionTnaForm, setRevisionTnaForm] = useState({ cambio: false, nuevaTna: '', saldoReal: '' });
       const [nuevaTransferencia, setNuevaTransferencia] = useState({ origenId: '', destinoId: '', monto: '', moneda: 'ARS' });
@@ -248,6 +252,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
         historialPatrimonio: Array.isArray(payload.historialPatrimonio) ? payload.historialPatrimonio.filter(Boolean) : [],
         configComercial: payload.configComercial && typeof payload.configComercial === 'object' ? payload.configComercial : null,
         registroIngresos: Array.isArray(payload.registroIngresos) ? payload.registroIngresos.filter(Boolean) : [],
+        movimientosCaja: Array.isArray(payload.movimientosCaja) ? payload.movimientosCaja.filter(Boolean) : [],
         consultas: Array.isArray(payload.consultas) ? payload.consultas.filter(Boolean) : [], 
         catalogoEquipos: payload.catalogoEquipos && typeof payload.catalogoEquipos === 'object' ? payload.catalogoEquipos : null,
         deudasCobrar: Array.isArray(payload.deudasCobrar) ? payload.deudasCobrar.filter(Boolean) : [],
@@ -598,6 +603,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
               historialPatrimonio: Array.isArray(d.historialPatrimonio) ? d.historialPatrimonio.filter(Boolean) : [],
               configComercial: d.configComercial && typeof d.configComercial === 'object' ? d.configComercial : null,
               registroIngresos: Array.isArray(d.registroIngresos) ? d.registroIngresos.filter(Boolean) : [],
+              movimientosCaja: Array.isArray(d.movimientosCaja) ? d.movimientosCaja.filter(Boolean) : [],
               consultas: Array.isArray(d.consultas) ? d.consultas.filter(Boolean) : [],
               catalogoEquipos: d.catalogoEquipos && typeof d.catalogoEquipos === 'object' ? d.catalogoEquipos : null,
               deudasCobrar: Array.isArray(d.deudasCobrar) ? d.deudasCobrar.filter(Boolean) : [],
@@ -778,8 +784,10 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
       const agregarActivo = (e) => {
         e.preventDefault();
         const tnaNum = nuevoActivo.tipo === 'billetera' ? (parseFloat(nuevoActivo.tna) || 0) : 0;
+        const tsNow = Date.now();
+        const fechaHoy = new Date().toLocaleDateString('es-AR');
         const item = {
-          id: Date.now(),
+          id: tsNow,
           nombre: nuevoActivo.nombre.trim(),
           monto: parseFloat(nuevoActivo.monto) || 0,
           moneda: nuevoActivo.moneda,
@@ -787,11 +795,98 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
           tna: tnaNum,
           supervisadaARCA: nuevoActivo.tipo === 'billetera' ? !!nuevoActivo.supervisadaARCA : false,
           ultimoDiaInteres: tnaNum > 0 ? fechaHoyLocalISO() : null,
-          tsUltimaRevisionTna: tnaNum > 0 ? Date.now() : null
+          tsUltimaRevisionTna: tnaNum > 0 ? tsNow : null
         };
-        const log = generarLog('Creó Billetera/Activo', `Creó ${item.tipo}: "${item.nombre}" con saldo inicial de ${item.monto} ${item.moneda}${tnaNum > 0 ? ` (TNA ${tnaNum}%)` : ''}`, item);
-        guardarEnNube({ ...db, activos: [item, ...db.activos], actividad: [log, ...(db.actividad || [])].slice(0, 500) });
-        setNuevoActivo({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '', supervisadaARCA: true });
+
+        let activosBase = [...(db.activos || [])];
+        let movsCajaAc = [...(db.movimientosCaja || [])];
+        let log;
+
+        if (nuevoActivo.tipo === 'activo' && nuevoActivo.origenCompra === 'billetera') {
+          if (!nuevoActivo.walletPagoId) return alert('Elegí la billetera con la que compraste este activo.');
+          const op = procesarDescuentoSeguro(nuevoActivo.walletPagoId, item.monto, item.moneda, activosBase);
+          if (!op.success) return alert(op.msg);
+          activosBase = op.activosActualizados;
+          const wPago = activosBase.find(w => w.id === parseInt(nuevoActivo.walletPagoId, 10));
+          const movCompra = {
+            id: tsNow + 1,
+            fechaTimestamp: tsNow,
+            fecha: fechaHoy,
+            tipo: 'salida',
+            categoria: 'Compra Activo Físico',
+            contraparte: item.nombre,
+            detalle: `Compró activo físico "${item.nombre}" desde ${wPago?.nombre || 'Billetera'}`,
+            monto: item.monto,
+            moneda: item.moneda,
+            montoUSD: aUSDBase(item.monto, item.moneda, db.cotizacionDolar),
+            walletId: wPago?.id || null,
+            walletNombre: wPago?.nombre || 'Billetera',
+            supervisadaARCA: esWalletSupervisadaARCA(wPago)
+          };
+          movsCajaAc = [movCompra, ...movsCajaAc];
+          log = generarLog('Compró Activo Físico', `Compró "${item.nombre}" (${item.monto} ${item.moneda}) descontando de "${wPago?.nombre || 'Billetera'}".`, item);
+        } else {
+          log = generarLog('Creó Billetera/Activo', `Creó ${item.tipo}: "${item.nombre}" con saldo inicial de ${item.monto} ${item.moneda}${tnaNum > 0 ? ` (TNA ${tnaNum}%)` : ''}`, item);
+        }
+
+        guardarEnNube({ ...db, activos: [item, ...activosBase], movimientosCaja: movsCajaAc, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+        setNuevoActivo({ nombre: '', monto: '', moneda: 'USD', tipo: 'billetera', tna: '', supervisadaARCA: true, origenCompra: 'propio', walletPagoId: '' });
+      };
+
+      const registrarIngresoExterno = ({ origen, categoria, detalle, monto, moneda, walletId }) => {
+        const origenTrim = (origen || '').trim();
+        const montoNum = parseFloat(monto) || 0;
+        if (!origenTrim) return alert('Ingresá quién te dio la plata o de dónde vino.');
+        if (montoNum <= 0) return alert('Ingresá un monto mayor a 0.');
+        if (!walletId) return alert('Elegí la billetera donde ingresó el dinero.');
+
+        const activosAc = procesarReembolsoWallet(walletId, montoNum, moneda || 'ARS', db.activos || []);
+        const walletObj = activosAc.find(w => w.id === parseInt(walletId, 10));
+        if (!walletObj) return alert('Billetera no encontrada.');
+
+        const tsNow = Date.now();
+        const fechaHoy = new Date().toLocaleDateString('es-AR');
+        const catLim = categoria || 'Ingreso Personal';
+        const detLim = (detalle || '').trim();
+
+        const regIng = {
+          id: tsNow,
+          fechaTimestamp: tsNow,
+          fecha: fechaHoy,
+          origen: `${catLim}: ${origenTrim}`,
+          origenPuro: origenTrim,
+          categoriaPersonal: catLim,
+          concepto: detLim || catLim,
+          esIngresoPersonal: true,
+          monto: montoNum,
+          moneda: moneda || 'ARS',
+          montoUSD: aUSDBase(montoNum, moneda || 'ARS', db.cotizacionDolar),
+          destinoTipo: 'billetera',
+          walletId: walletObj.id,
+          walletNombre: walletObj.nombre,
+          supervisadaARCA: esWalletSupervisadaARCA(walletObj)
+        };
+
+        const log = generarLog('Ingreso Personal / Extra', `Recibió ${montoNum} ${regIng.moneda} de "${origenTrim}" (${catLim}${detLim ? ` • ${detLim}` : ''}) en "${walletObj.nombre}".`);
+        guardarEnNube({
+          ...db,
+          activos: activosAc,
+          registroIngresos: [regIng, ...(db.registroIngresos || [])],
+          actividad: [log, ...(db.actividad || [])].slice(0, 500)
+        });
+        return true;
+      };
+
+      const eliminarIngresoExterno = (mov) => {
+        if (!window.confirm(`¿Eliminar el ingreso de "${mov.contraparte}" (${mov.monto} ${mov.moneda})?\n\nTambién se descontará ese monto de "${mov.walletNombre}".`)) return;
+        let activosAc = [...(db.activos || [])];
+        if (mov.walletId) {
+          const op = procesarDescuentoSeguro(mov.walletId, mov.monto, mov.moneda, activosAc);
+          if (op.success) activosAc = op.activosActualizados;
+        }
+        const regFiltrados = (db.registroIngresos || []).filter(r => r.id !== mov.registroIngresoId);
+        const log = generarLog('Eliminó Ingreso Personal', `Borró ingreso de "${mov.contraparte}" (${mov.monto} ${mov.moneda}) de "${mov.walletNombre}".`);
+        guardarEnNube({ ...db, activos: activosAc, registroIngresos: regFiltrados, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
       };
 
       const confirmarRevisionTnaSemanal = (e, huboCambio) => {
@@ -835,10 +930,30 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
           const op = procesarDescuentoSeguro(nuevaTransferencia.origenId, mTransferir, nuevaTransferencia.moneda, db.activos);
           if (!op.success) return alert(op.msg);
           const activosPost = procesarReembolsoWallet(nuevaTransferencia.destinoId, mTransferir, nuevaTransferencia.moneda, op.activosActualizados);
-          const nOrigen = db.activos.find(a => a.id === parseInt(nuevaTransferencia.origenId))?.nombre;
-          const nDestino = db.activos.find(a => a.id === parseInt(nuevaTransferencia.destinoId))?.nombre;
+          const wOrigen = db.activos.find(a => a.id === parseInt(nuevaTransferencia.origenId, 10));
+          const wDestino = db.activos.find(a => a.id === parseInt(nuevaTransferencia.destinoId, 10));
+          const nOrigen = wOrigen?.nombre || 'Origen';
+          const nDestino = wDestino?.nombre || 'Destino';
+          const tsNow = Date.now();
+          const movTr = {
+            id: tsNow,
+            fechaTimestamp: tsNow,
+            fecha: new Date().toLocaleDateString('es-AR'),
+            tipo: 'transferencia',
+            categoria: 'Transferencia Interna',
+            contraparte: `${nOrigen} → ${nDestino}`,
+            detalle: `Transfirió ${mTransferir} ${nuevaTransferencia.moneda} de "${nOrigen}" hacia "${nDestino}".`,
+            monto: mTransferir,
+            moneda: nuevaTransferencia.moneda,
+            montoUSD: aUSDBase(mTransferir, nuevaTransferencia.moneda, db.cotizacionDolar),
+            walletId: wOrigen?.id || null,
+            walletNombre: nOrigen,
+            walletDestinoId: wDestino?.id || null,
+            walletDestinoNombre: nDestino,
+            supervisadaARCA: esWalletSupervisadaARCA(wOrigen)
+          };
           const log = generarLog('Movimiento Interno', `Transfirió ${mTransferir} ${nuevaTransferencia.moneda} de "${nOrigen}" hacia "${nDestino}".`);
-          guardarEnNube({ ...db, activos: activosPost, actividad: [log, ...(db.actividad || [])].slice(0, 500) });
+          guardarEnNube({ ...db, activos: activosPost, movimientosCaja: [movTr, ...(db.movimientosCaja || [])], actividad: [log, ...(db.actividad || [])].slice(0, 500) });
           setNuevaTransferencia({ origenId: '', destinoId: '', monto: '', moneda: 'ARS' });
       };
 
