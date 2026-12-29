@@ -1983,7 +1983,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
         const aplicarBonusVentasSiCorresponde = (mesKey, ventasLista, deudasCobrarLista, bonosMapOriginal) => {
           const bonosAc = { ...(bonosMapOriginal || {}) };
           const deudasAc = [...(deudasCobrarLista || [])];
-          const eqMes = (ventasLista || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesKey ? acc + (v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1)) : acc, 0);
+          const eqMes = (ventasLista || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesKey ? acc + (contarEquiposVenta(v)) : acc, 0);
           const bonusObjetivo = calcularBonusMesARS(eqMes);
           const yaAcreditado = parseFloat(bonosAc[mesKey]) || 0;
           const diffARS = bonusObjetivo - yaAcreditado;
@@ -3551,7 +3551,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                   const cargV = obtenerCantCargadoresVenta(v);
                   const comiCargUSD = cargV * 5;
                   ganVentasUSD += aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + comiCargUSD;
-                  const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
+                  const cantV = contarEquiposVenta(v);
                   cantEquiposVendidos += cantV;
                   cantCargadoresVendidos += cargV;
                   const mKey = obtenerMesKeyVenta(v);
@@ -3724,7 +3724,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
       let tVtasHistUSD = 0; let tVtasMesUSD = 0; let tVtasSemUSD = 0; let tEqVend = 0; let tEqMesActual = 0; let tCargVend = 0;
       const eqPorMesGlobal = {};
       (db.ventas || []).forEach(item => {
-          const cantV = item.esCargadorSuelto ? 0 : (parseInt(item.cantidad) || 1);
+          const cantV = contarEquiposVenta(item);
           const cargV = obtenerCantCargadoresVenta(item);
           const baseUSD = item.moneda === 'USD' ? parseFloat(item.totalComision) : parseFloat(item.totalComision) / db.cotizacionDolar;
           const usd = baseUSD + (cargV * 5);
@@ -3944,7 +3944,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
         (db.ventas || []).forEach(v => {
           const mKey = obtenerMesKeyVenta(v);
           const reg = asegurarMes(mKey);
-          const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
+          const cantV = contarEquiposVenta(v);
           const cargV = obtenerCantCargadoresVenta(v);
           reg.equiposVendidos += cantV;
           reg.cargadoresVendidos += cargV;
@@ -5103,7 +5103,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
 
                 (db.ventas || []).forEach(v => {
                   if (obtenerMesKeyVenta(v) !== mesBonusKey) return;
-                  const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
+                  const cantV = contarEquiposVenta(v);
                   const cargV = obtenerCantCargadoresVenta(v);
                   eqMesSel += cantV;
                   cargMesSel += cargV;
@@ -5207,7 +5207,19 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                     </div>
                   </div>
 
-                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
+                  <BonosPuntuales
+                    bonos={(db.ventas || []).filter(v => v.esBonoPuntual && (filtroMesVentas === 'todos' || obtenerMesKeyVenta(v) === filtroMesVentas))}
+                    nombrePeriodo={filtroMesVentas === 'todos' ? 'Histórico completo' : nombreMesBonus}
+                    billeteras={billeterasDisponibles}
+                    cotizacionDolar={db.cotizacionDolar}
+                    formatDinero={formatDinero}
+                    convertirParaMostrar={convertirParaMostrar}
+                    onRegistrarBono={registrarBonoPuntual}
+                    onEditarBono={editarBonoPuntual}
+                    onEliminarBono={eliminarBonoPuntual}
+                  />
+                    
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-lg">
                     <div className="border-b border-slate-800 pb-2.5 flex flex-wrap justify-between items-center gap-2">
                       <div>
                         <h3 className="text-sm font-bold text-white">Registrar Venta de Equipo</h3>
@@ -5322,7 +5334,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                         const q = filtroVentas.toLowerCase().trim();
                         const ventasVisibles = (db.ventas || []).filter(v => {
                           if (filtroMesVentas !== 'todos' && obtenerMesKeyVenta(v) !== filtroMesVentas) return false;
-                          return !q || (v.modelo || '').toLowerCase().includes(q) || (v.imei || '').includes(q) || (v.color || '').toLowerCase().includes(q) || (v.fecha || '').includes(q) || (v.notaCargador || '').toLowerCase().includes(q) || (q.includes('carg') && obtenerCantCargadoresVenta(v) > 0);
+                          return !q || (v.modelo || '').toLowerCase().includes(q) || (v.imei || '').includes(q) || (v.color || '').toLowerCase().includes(q) || (v.fecha || '').includes(q) || (v.notaCargador || '').toLowerCase().includes(q) || (v.motivoBono || '').toLowerCase().includes(q) || (q.includes('bono') && v.esBonoPuntual) || (q.includes('carg') && obtenerCantCargadoresVenta(v) > 0);
                         });
                         if (ventasVisibles.length === 0) return <p className="text-center text-slate-500 py-5 text-xs font-bold border-2 border-dashed border-slate-800 rounded-xl">Sin registros en {formatearNombreMes(filtroMesVentas)}.</p>;
 
@@ -5330,7 +5342,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                         ventasVisibles.forEach(v => {
                           const fKey = (v.fecha || new Date(v.fechaTimestamp || v.id).toLocaleDateString('es-AR')).trim();
                           const tsRef = v.fechaTimestamp || v.id || 0;
-                          const cantV = v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1);
+                          const cantV = contarEquiposVenta(v);
                           const cargV = obtenerCantCargadoresVenta(v);
                           const comiTotalUSD = aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + (cargV * 5);
 
@@ -5405,7 +5417,11 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                                             </>
                                           ) : (
                                             <div className="flex items-center gap-2 flex-wrap">
-                                              {item.esCargadorSuelto ? (
+                                              {item.esBonoPuntual ? (
+                                                <p className="font-bold text-purple-300">
+                                                  <i className="fa-solid fa-gift mr-1.5"></i>Bono puntual: <span className="text-white">{item.motivoBono || 'Extra'}</span> <span className="text-[10px] text-slate-400 font-normal">({item.destinoDetalle || 'Cuentas a Cobrar'})</span>
+                                                </p>
+                                              ) : item.esCargadorSuelto ? (
                                                 <p className="font-bold text-amber-300">
                                                   <i className="fa-solid fa-plug-circle-bolt mr-1.5"></i>Venta suelta: <span className="text-white">{item.notaCargador || 'Cargador'}</span> <span className="text-[10px] text-slate-400 font-normal">(Sin equipo)</span>
                                                 </p>
@@ -5447,7 +5463,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                                             })} className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white w-7 h-7 rounded-lg text-[11px] transition" title="Editar">
                                               <i className="fa-solid fa-pen"></i>
                                             </button>
-                                            <button type="button" onClick={() => eliminarRegistroVenta(item)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-7 h-7 rounded-lg text-[11px] transition" title="Eliminar">
+                                            <button type="button" onClick={() => item.esBonoPuntual ? eliminarBonoPuntual(item) : eliminarRegistroVenta(item)} className="bg-rose-950 hover:bg-rose-900 text-rose-400 w-7 h-7 rounded-lg text-[11px] transition" title="Eliminar">
                                               <i className="fa-solid fa-trash"></i>
                                             </button>
                                           </div>
@@ -8004,7 +8020,7 @@ import BonosPuntuales from './components/BonosPuntuales.jsx';
                     // Ritmo de ahorro real del mes en curso (o promedio de la curva si hay varios meses)
                     const inicioMesActualTs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
                     let ganMesRealUSD = 0;
-                    const eqMesCalc = (db.ventas || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesActualKey ? acc + (v.esCargadorSuelto ? 0 : (parseInt(v.cantidad) || 1)) : acc, 0);
+                    const eqMesCalc = (db.ventas || []).reduce((acc, v) => obtenerMesKeyVenta(v) === mesActualKey ? acc + (contarEquiposVenta(v)) : acc, 0);
                     (db.ventas || []).forEach(v => {
                       if (obtenerMesKeyVenta(v) === mesActualKey) {
                         ganMesRealUSD += aUSDBase(v.totalComision, v.moneda, db.cotizacionDolar) + (obtenerCantCargadoresVenta(v) * 5);
