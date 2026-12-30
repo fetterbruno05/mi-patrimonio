@@ -4600,6 +4600,7 @@ import MovimientosCaja from './components/MovimientosCaja.jsx';
                   <span className="flex items-center gap-2.5"><i className="fa-solid fa-scale-balanced w-4 text-center"></i> Patrimonio Real</span>
                   {alertasUrgentes.length > 0 && <span className="bg-rose-600 text-white font-black px-1.5 py-0.2 rounded-full text-[10px]">{alertasUrgentes.length}</span>}
                 </button>
+                <button onClick={() => {setVista('movimientos'); setMenuAbierto(false);}} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'movimientos' ? 'bg-cyan-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}><i className="fa-solid fa-building-columns w-4 text-center"></i> Movimientos de Caja</button>
                 <button onClick={() => {setVista('gastos'); setMenuAbierto(false);}} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'gastos' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}><i className="fa-solid fa-chart-pie w-4 text-center"></i> Gastos y Análisis</button>
                 <button onClick={() => {setVista('cobrar'); setMenuAbierto(false);}} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'cobrar' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}><i className="fa-solid fa-hand-holding-dollar w-4 text-center"></i> Cuentas a Cobrar</button>
                 <button onClick={() => {setVista('deudas'); setMenuAbierto(false);}} className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${vista === 'deudas' ? 'bg-rose-600 text-white shadow-md' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}><i className="fa-solid fa-handshake w-4 text-center"></i> Deudas a Otros</button>
@@ -4822,9 +4823,14 @@ import MovimientosCaja from './components/MovimientosCaja.jsx';
                     <div className="border-b border-slate-800 pb-2.5 flex flex-wrap justify-between items-center gap-2">
                       <h3 className="text-sm font-bold text-white"><i className="fa-solid fa-wallet text-blue-400 mr-2"></i>Gestión de Cuentas y Activos</h3>
                       {billeterasDisponibles.length > 0 && (
-                        <button type="button" onClick={abrirArqueoBilleteras} className="bg-emerald-950/70 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm">
-                          <i className="fa-solid fa-scale-balanced"></i> Cuadrar Billeteras (Arqueo)
-                        </button>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button type="button" onClick={() => { setAbrirIngresoExterno(true); setVista('movimientos'); }} className="bg-cyan-950/70 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm">
+                            <i className="fa-solid fa-plus"></i> Ingreso Personal / Extra
+                          </button>
+                          <button type="button" onClick={abrirArqueoBilleteras} className="bg-emerald-950/70 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 shadow-sm">
+                            <i className="fa-solid fa-scale-balanced"></i> Cuadrar Billeteras (Arqueo)
+                          </button>
+                        </div>
                       )}
                     </div>
                     <form onSubmit={agregarActivo} className="bg-slate-950 p-3 rounded-xl border border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -4843,6 +4849,23 @@ import MovimientosCaja from './components/MovimientosCaja.jsx';
                             <button type="button" onClick={() => setNuevoActivo({...nuevoActivo, supervisadaARCA: true})} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${nuevoActivo.supervisadaARCA ? 'bg-blue-600 text-white border-blue-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>🏛️ Supervisada ARCA (Banco / MP)</button>
                             <button type="button" onClick={() => setNuevoActivo({...nuevoActivo, supervisadaARCA: false})} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${!nuevoActivo.supervisadaARCA ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>💵 No supervisada (Efectivo)</button>
                           </div>
+                        </div>
+                      )}
+                    {nuevoActivo.tipo === 'activo' && (
+                        <div className="sm:col-span-12 space-y-2 pt-1.5 border-t border-slate-800/80">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold text-amber-400 uppercase"><i className="fa-solid fa-cube mr-1.5"></i>¿Cómo adquiriste este activo?</span>
+                            <div className="flex gap-1.5">
+                              <button type="button" onClick={() => setNuevoActivo({...nuevoActivo, origenCompra: 'propio', walletPagoId: ''})} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${(nuevoActivo.origenCompra || 'propio') === 'propio' ? 'bg-slate-700 text-white border-slate-500' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>📦 Ya lo tenía (Solo cargar)</button>
+                              <button type="button" onClick={() => setNuevoActivo({...nuevoActivo, origenCompra: 'billetera'})} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${nuevoActivo.origenCompra === 'billetera' ? 'bg-amber-600 text-white border-amber-400' : 'bg-slate-900 text-slate-400 border-slate-800'}`}>💳 Comprado con una billetera</button>
+                            </div>
+                          </div>
+                          {nuevoActivo.origenCompra === 'billetera' && (
+                            <select required value={nuevoActivo.walletPagoId || ''} onChange={e => setNuevoActivo({...nuevoActivo, walletPagoId: e.target.value})} className="w-full bg-slate-900 border border-amber-500/50 rounded-xl px-3 py-2 text-white text-xs font-bold fade-in">
+                              <option value="">-- ¿De qué billetera salió el dinero? --</option>
+                              {billeterasDisponibles.map(w => <option key={w.id} value={w.id}>💳 {w.nombre} ({w.monto} {w.moneda})</option>)}
+                            </select>
+                          )}
                         </div>
                       )}
                     </form>
@@ -4890,6 +4913,22 @@ import MovimientosCaja from './components/MovimientosCaja.jsx';
                 </div>
               )}
 
+            {/* VISTA MOVIMIENTOS DE CAJA (HOMEBANKING UNIFICADO) */}
+              {vista === 'movimientos' && (
+                <MovimientosCaja
+                  db={db}
+                  billeteras={billeterasDisponibles}
+                  esWalletSupervisadaARCA={esWalletSupervisadaARCA}
+                  formatDinero={formatDinero}
+                  convertirParaMostrar={convertirParaMostrar}
+                  modoPrivado={modoPrivado}
+                  abrirFormInicial={abrirIngresoExterno}
+                  onConsumirAbrirForm={() => setAbrirIngresoExterno(false)}
+                  onRegistrarIngresoExterno={registrarIngresoExterno}
+                  onEliminarIngresoExterno={eliminarIngresoExterno}
+                />
+              )}
+                
               {/* VISTA 2: GASTOS Y ANÁLISIS */}
               {vista === 'gastos' && (
                 <div className="max-w-5xl mx-auto space-y-5 fade-in">
